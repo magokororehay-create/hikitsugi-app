@@ -7,7 +7,7 @@
 <title>看護記録Ⅱ作成</title>
 <meta name="apple-mobile-web-app-title" content="看護記録Ⅱ作成">
 <style>
-  :root { --bg:#f4f7f7; --card:#fff; --line:#dce4e3; --text:#1f2328; --sub:#56635f; --muted:#87918e;
+  :root { --bg:#f4f7f7; --card:#fff; --line:#dce4e3; --text:#1f2328; --sub:#45544f; --muted:#45544f;
           --accent:#00877b; --accent-bg:#e3f4f2; --warn:#7a5200; --warn-bg:#fff4d6; --danger:#b42318; --danger-bg:#fdecea; --ok:#1a7f37; }
   * { box-sizing: border-box; }
   body { margin:0; font-family: -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; background:var(--bg); color:var(--text); }
@@ -19,7 +19,7 @@
   .lbl { font-size:13px; color:var(--sub); margin:0 0 6px; }
   .sub { font-size:12px; color:var(--muted); margin:6px 0 0; }
   .title { font-size:17px; font-weight:600; }
-  button { font:inherit; font-size:14px; border:1px solid #c5ccd4; background:#fff; color:var(--text); border-radius:8px; padding:8px 12px; cursor:pointer; }
+  button { font:inherit; font-size:14px; min-height:44px; min-width:44px; border:1px solid #c5ccd4; background:#fff; color:var(--text); border-radius:8px; padding:8px 12px; cursor:pointer; }
   button:active { transform: scale(0.98); }
   button:disabled { opacity: 0.6; cursor: wait; }
   button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
@@ -49,20 +49,23 @@
   .help summary { font-size:14px; color:var(--accent); font-weight:600; }
   .help ol { margin:8px 0 0; padding-left:1.3em; font-size:13px; line-height:1.7; color:var(--sub); }
   .hint { font-size:12px; color:var(--muted); margin:4px 0 0; line-height:1.5; }
+  .blocking { position:fixed; inset:0; z-index:10; background:#0009; display:flex; align-items:center; justify-content:center; padding:16px; }
+  .blocking .card { width:100%; max-width:480px; }
 </style>
 </head>
 <body>
 <script>if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') document.write('<script src="mock.js"><\/script>');</script>
 <script src="match.js"></script>
 <header><h1>看護記録Ⅱ作成</h1><small id="who"></small><button class="link hidden" id="logout">ログアウト</button></header>
-<main id="main"></main>
+<main id="main" aria-live="polite"></main>
 <script>
 (function () {
   var API_URL = 'https://script.google.com/macros/s/AKfycbxEsSU8pS2Vzz8VLGzk-BjXisQEZWKNl6nA3rFjFoSux174r24znrIM2fv-5QhQn5jo/exec';   // GAS の /exec（デプロイ手順.md）
   // 文字起こしは端末にも保存しない（画面を閉じれば消える）。
   var S = { token: load('hk_token'), dev: load('hk_dev') || newId(), name: load('hk_name'), patients: [], cur: null,
-            transcript: '', addition: '', result: null };
+            transcript: '', addition: '', result: null, owner: null, generation: 0, visitDate: '' };
   store('hk_dev', S.dev);
+  store('hk_diag', null); // 旧版の診断情報には応答本文が混入していた可能性がある
   var $ = function (id) { return document.getElementById(id); };
 
   function store(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} }
@@ -106,7 +109,7 @@
   // 同じ依頼を時間差で重ねて送り、最初に返った答えを使う。
   function hedged(req, plan) {
     return new Promise(function (resolve) {
-      var sent = 0, pending = 0, finished = false, stops = [], timers = [], attempts = [];
+      var sent = 0, pending = 0, finished = false, stops = [], timers = [], attempts = [], lastError = null;
       function finish(res) {
         if (finished) return;
         finished = true;
@@ -123,9 +126,10 @@
           pending--;
           if (finished) return;
           attempts.push(r);
-          if (r.res) return finish(r.res);
+          if (r.res && (r.res.ok || r.res.authError || !/混み合|時間がかか|処理に失敗/.test(r.res.error || ''))) return finish(r.res);
+          if (r.res) lastError = r.res;
           if (sent < plan.sends) timers.push(setTimeout(send, 800));
-          else if (!pending) finish(null);
+          else if (!pending) finish(lastError);
         });
       }
       send();
@@ -180,20 +184,59 @@
 
   async function api(req) {
     if (window.MOCK_READY) await window.MOCK_READY;
-    req.token = S.token;
+    req.token = req.token || S.token;
+    var saveBlock = null;
+    if (req.action === 'saveMemo') {
+      saveBlock = document.createElement('div'); saveBlock.className = 'blocking';
+      saveBlock.setAttribute('role', 'status'); saveBlock.innerHTML = '<div class="card">保存結果を確認しています…</div>';
+      document.body.appendChild(saveBlock);
+    }
     var t0 = Date.now();
     var out = req.action === 'generate' ? await generateCall(req) : await hedged(req, HEDGE[req.action] || HEDGE.list);
     var res = out.res, attempts = out.attempts;
+    if (req.action === 'saveMemo' && (!res || (!res.ok && !res.authError && /混み合|時間がかか|処理に失敗/.test(res.error || '')))) {
+      document.body.removeChild(saveBlock); saveBlock = null;
+      res = await resolveUncertainSave(req);
+    }
+    if (saveBlock) document.body.removeChild(saveBlock);
     S.lastCall = { action: req.action, sec: secSince(t0), tries: attempts.length || 1, via: out.via };
     if (req.action === 'generate' || S.lastCall.sec > 8 || !res) {
       sendDiag({ action: req.action, sec: S.lastCall.sec, attempts: attempts, ok: !!(res && res.ok), device: deviceName(), net: netType(), via: out.via });
     }
     if (!res) throw new Error('通信できませんでした。電波の良い所でもう一度押してください');
     if (!res.ok) {
-      if (res.authError && req.action !== 'login') { S.token = ''; store('hk_token', null); showLogin(res.error); }
+      if (res.authError && req.action !== 'login' && req.token === S.token) { S.generation++; S.cur = null; S.owner = null; S.transcript = ''; S.addition = ''; S.result = null; S.token = ''; store('hk_token', null); showLogin(res.error); }
       throw new Error(res.error || 'エラーが発生しました');
     }
     return res.data;
+  }
+
+  // 応答が失われても新しい保存IDは作らない。照会し、必要なら同じ内容・IDを再送する。
+  async function resolveUncertainSave(req) {
+    async function check() {
+      return HKstate.recoverSave(async function () {
+        return (await hedged({ action: 'saveStatus', token: req.token, requestId: req.requestId, patientId: req.patientId }, HEDGE.patient)).res;
+      }, async function () {
+        var retry = (await hedged(req, HEDGE.saveMemo)).res;
+        if (!retry || (!retry.ok && !retry.authError && /混み合|時間がかか|処理に失敗/.test(retry.error || ''))) return null;
+        return retry;
+      });
+    }
+    var result = await check();
+    if (result) return result;
+    return new Promise(function (resolve) {
+      var overlay = document.createElement('div'); overlay.className = 'blocking';
+      overlay.setAttribute('role', 'dialog'); overlay.setAttribute('aria-modal', 'true');
+      overlay.innerHTML = '<div class="card"><div class="title">保存結果を確認できません</div><p>ほかの操作を始める前に、電波の良い場所で確認してください。同じ保存を確認します。</p><button class="primary big" id="retrySaveStatus">保存結果を確認する</button><div class="err" id="saveStatusError" role="status"></div></div>';
+      document.body.appendChild(overlay);
+      var button = overlay.querySelector('#retrySaveStatus'); button.focus();
+      button.onclick = async function () {
+        var done = busy(button, '確認中…');
+        var answer = await check();
+        if (!answer) { overlay.querySelector('#saveStatusError').textContent = '確認できませんでした。電波の良い場所でもう一度押してください。'; done(); return; }
+        document.body.removeChild(overlay); resolve(answer);
+      };
+    });
   }
 
   function secSince(t) { return Math.round((Date.now() - t) / 100) / 10; }
@@ -208,6 +251,7 @@
   }
   function netType() { return navigator.connection && navigator.connection.effectiveType ? String(navigator.connection.effectiveType) : ''; }
   function sendDiag(d) {
+    d = HKstate.diagnostics(d); // 通信応答の本文やメモを端末保存・送信しない
     var list = [];
     try { list = JSON.parse(load('hk_diag') || '[]'); } catch (e) {}
     list.push(d);
@@ -234,8 +278,9 @@
     $('logout').classList.toggle('hidden', !S.token);
   }
   $('logout').onclick = async function () {
-    try { await api({ action: 'logout' }); } catch (e) {}
-    S.token = ''; store('hk_token', null); showLogin();
+    var logoutRequest = api({ action: 'logout', token: S.token });
+    S.generation++; S.cur = null; S.owner = null; S.transcript = ''; S.addition = ''; S.result = null; S.token = ''; store('hk_token', null); showLogin();
+    try { await logoutRequest; } catch (e) {}
   };
 
   // ── ログイン（初回だけ。その端末では最後に使ってから1年間PIN不要）──
@@ -243,8 +288,8 @@
     setWho();
     $('main').innerHTML = '<div class="card"><div class="title">はじめてのログイン</div>'
       + '<div class="sub">この端末では1年間PINは不要です。開くたびに期限が1年延びます。</div>'
-      + '<div class="lbl" style="margin-top:12px">名字</div><input type="text" id="name" autocomplete="username">'
-      + '<div class="lbl" style="margin-top:12px">PIN（4桁）</div><input type="password" id="pin" inputmode="numeric" maxlength="4" autocomplete="current-password">'
+      + '<label class="lbl" for="name" style="margin-top:12px">名字</label><input type="text" id="name" autocomplete="username">'
+      + '<label class="lbl" for="pin" style="margin-top:12px">PIN（4桁）</label><input type="password" id="pin" inputmode="numeric" maxlength="4" autocomplete="current-password">'
       + '<button class="primary big" id="go" style="margin-top:14px">ログイン</button><div class="err" id="lerr">' + esc(msg || '') + '</div></div>';
     $('go').onclick = async function () {
       var name = $('name').value.replace(/\s+/g, ''), pin = $('pin').value.trim();
@@ -267,23 +312,24 @@
   }
 
   function showList(msg) {
-    setWho(); S.cur = null; S.result = null; S.addition = '';
+    setWho(); Object.assign(S, HKstate.list(S)); S.cur = null; S.visitDate = '';
     var rows = S.patients.map(function (p) {
-      return '<button data-id="' + esc(p.id) + '"><span>' + esc(p.name) + '</span><small>'
-        + (p.memoAt ? '前回 ' + md(p.memoAt) : 'はじめて') + ' ›</small></button>';
+      return '<button data-id="' + esc(p.id) + '"><span>' + esc(p.name) + (p.note ? '（' + esc(p.note) + '）' : '') + '</span><small>'
+        + esc(p.id) + '・' + (p.memoAt ? '前回 ' + md(p.memoAt) : 'はじめて') + ' ›</small></button>';
     }).join('');
     $('main').innerHTML = '<details class="card help"><summary>使い方（3ステップ）</summary><ol>'
-      + '<li>ボイスメモの文字起こしを下に貼る（冒頭で利用者の名前を言うと、自動で選ばれます）</li>'
+      + '<li>ボイスメモの文字起こしを下に貼る（冒頭で利用者の名前を言うと、候補が表示されます。名前を確認してください）</li>'
       + '<li>利用者の画面で「看護記録Ⅱを作る」を押す（前回までの経過メモも使って、AIが本文を作ります）</li>'
       + '<li>「本文をコピーしてメモを保存」を押し、iBow の看護記録Ⅱに貼る</li></ol></details>'
-      + '<div class="card"><div class="lbl">① 文字起こしを貼る</div>'
+      + '<div class="card"><label class="lbl" for="paste">① 文字起こしを貼る</label>'
       + '<textarea id="paste" rows="4" placeholder="ボイスメモの文字起こしを貼り付け"></textarea><div id="pick"></div></div>'
       + '<div class="card"><div class="row"><div class="lbl" style="margin:0">② 利用者を選ぶ</div>'
       + (S.patients.length ? '<button class="link" id="manage" style="flex:none">名前を直す・一覧から外す</button>' : '') + '</div>'
       + '<div class="sub" style="margin-top:2px">押すと、その人の経過メモと作成画面が開きます。右は前回メモを保存した日です。</div>'
       + '<div class="plist">' + (rows || '<div class="sub">まだ利用者がいません。下の「＋ 利用者を追加」から登録してください。</div>') + '</div>'
       + '<details style="margin-top:12px"' + (S.patients.length ? '' : ' open') + '><summary>＋ 利用者を追加</summary>'
-      + '<div class="row" style="margin-top:8px"><input type="text" id="newName" placeholder="氏名（姓と名）"><button id="add" style="flex:none">登録</button></div>'
+      + '<label class="lbl" for="newName">氏名（姓と名）</label><div class="row" style="margin-top:8px"><input type="text" id="newName" placeholder="氏名（姓と名）"><button id="add" style="flex:none">登録</button></div>'
+      + '<label for="newNote" class="lbl">区別用メモ（同じ名前の人がいるとき）</label><input type="text" id="newNote" maxlength="40" placeholder="例：担当エリア">'
       + '<div class="sub">名前は打ち間違えても、あとから「名前を直す」で直せます。</div><div class="err" id="aerr"></div></details></div>'
       + '<div class="ok">' + esc(msg || '') + '</div>';
     $('paste').value = S.transcript;
@@ -296,7 +342,7 @@
       var n = $('newName').value.trim();
       if (!n) { $('aerr').textContent = '氏名を入れてください'; return; }
       var done = busy($('add'), '登録中…'); $('aerr').textContent = '';
-      try { var d = await api({ action: 'addPatient', requestId: newId(), name: n }); S.patients = d.patients; showList(d.name + ' さんを登録しました'); }
+      try { var d = await api({ action: 'addPatient', requestId: newId(), name: n, note: $('newNote').value }); S.patients = d.patients; showList(d.name + ' さんを登録しました'); }
       catch (e) { $('aerr').textContent = e.message; done(); }
     };
   }
@@ -306,7 +352,7 @@
     var rows = S.patients.map(function (p) {
       return '<div class="mrow" data-id="' + esc(p.id) + '"><div class="row"><span class="mname">' + esc(p.name) + '</span>'
         + '<button class="ren" style="flex:none">名前を直す</button><button class="rm" style="flex:none">一覧から外す</button></div>'
-        + '<div class="medit hidden"><div class="row" style="margin-top:6px"><input type="text" class="nn" value="' + esc(p.name) + '"><button class="primary sv" style="flex:none">保存</button><button class="cn" style="flex:none">やめる</button></div></div>'
+        + '<div class="medit hidden"><label>直した名前<div class="row" style="margin-top:6px"><input type="text" class="nn" value="' + esc(p.name) + '"></div></label><div class="row"><button class="primary sv" style="flex:none">保存</button><button class="cn" style="flex:none">やめる</button></div></div>'
         + '<div class="err"></div></div>';
     }).join('');
     $('main').innerHTML = '<div class="row" style="margin-bottom:8px"><button class="link" id="back" style="flex:none">← 利用者一覧へ</button><div class="title" style="text-align:right">名前を直す・一覧から外す</div></div>'
@@ -344,9 +390,11 @@
 
   // ── 利用者の画面：引き継ぎメモ（申し送り）＋文字起こし ──
   async function openPatient(id) {
+    Object.assign(S, HKstate.open(S, id));
+    var generation = S.generation;
     $('main').innerHTML = '<div class="card"><div class="sub">読み込み中…</div></div>';
-    try { S.cur = await api({ action: 'patient', patientId: id }); }
-    catch (e) { if (S.token) showList(); return; }
+    try { var patient = await api({ action: 'patient', patientId: id }); if (generation !== S.generation || patient.id !== id) return; S.cur = patient; }
+    catch (e) { if (generation === S.generation && S.token) showList('読み込めませんでした：' + e.message); return; }
     showPatient();
   }
 
@@ -359,15 +407,20 @@
 
   function showPatient(msg) {
     var p = S.cur;
-    $('main').innerHTML = '<div class="row" style="margin-bottom:8px"><button class="link" id="back" style="flex:none">← 利用者一覧へ</button><div class="title" style="text-align:right">' + esc(p.name) + ' さん</div></div>'
+    $('main').innerHTML = '<div class="row" style="margin-bottom:8px"><button class="link" id="back" style="flex:none">← 利用者一覧へ</button><div class="title" style="text-align:right">' + esc(p.name) + (p.note ? '（' + esc(p.note) + '）' : '') + ' さん（' + esc(p.id) + '）</div></div>'
       + memoCard(p)
-      + '<div class="card"><div class="lbl">今日の文字起こし</div><textarea id="tx" rows="7" placeholder="ボイスメモの文字起こしを貼り付け"></textarea>'
+      + '<div class="card"><label for="visitDate">訪問日</label><div class="row"><input type="date" id="visitDate"><button id="yesterday" type="button">昨日</button><button id="today" type="button">今日</button></div><label class="lbl" for="tx">文字起こし</label><textarea id="tx" rows="7" placeholder="ボイスメモの文字起こしを貼り付け"></textarea>'
       + '<button class="primary big" id="gen" style="margin-top:10px">看護記録Ⅱを作る</button>'
       + '<div class="hint">文字起こしと上の経過メモから、AI が本文を作ります（10秒ほど）。まだ保存はされません。</div><div class="err" id="gerr"></div>'
       + '<div class="ok">' + esc(msg || '') + '</div></div>';
+    function localDate(offset) { var d = new Date(); d.setDate(d.getDate() + offset); return d.getFullYear() + '-' + ('0' + (d.getMonth()+1)).slice(-2) + '-' + ('0'+d.getDate()).slice(-2); }
+    $('visitDate').value = S.visitDate || localDate(0); S.visitDate = $('visitDate').value;
+    $('visitDate').onchange = function () { S.visitDate = this.value; };
+    $('yesterday').onclick = function () { $('visitDate').value = S.visitDate = localDate(-1); };
+    $('today').onclick = function () { $('visitDate').value = S.visitDate = localDate(0); };
     $('tx').value = S.transcript;
     $('tx').addEventListener('input', function () { S.transcript = $('tx').value; });
-    $('back').onclick = async function () { await refreshList(); if (S.token) showList(); };
+    $('back').onclick = async function () { S.generation++; await refreshList(); if (S.token) showList(); };
     $('editMemo').onclick = showEditMemo;
     $('showHist').onclick = showHistory;
     $('gen').onclick = function () { generate($('gen'), $('gerr')); };
@@ -375,14 +428,18 @@
 
   async function generate(btn, errBox) {
     if (S.transcript.trim().length < 20) { errBox.textContent = '文字起こしを貼ってください'; return; }
+    var patientId = S.cur.id, generation = ++S.generation, requestId = newId();
     var done = busy(btn, '作成中…'), t0 = Date.now(); errBox.textContent = '';
     var tick = setInterval(function () { btn.textContent = '作成中…（' + Math.round((Date.now() - t0) / 1000) + '秒）'; }, 1000);
     try {
-      S.result = await api({ action: 'generate', requestId: newId(), patientId: S.cur.id, transcript: S.transcript, addition: S.addition });
+      var result = await api({ action: 'generate', requestId: requestId, patientId: patientId, visitDate: S.visitDate, transcript: S.transcript, addition: S.addition });
       clearInterval(tick);
-      showResult();
+      post({ action: 'genAck', token: S.token, requestId: requestId }, 10000);
+      if (!HKstate.accepts(S, { generation: generation, patientId: patientId, requestId: requestId }, result)) return;
+      S.result = result; showResult();
     } catch (e) {
       clearInterval(tick);
+      if (generation !== S.generation) return;
       var c = S.lastCall || {};
       errBox.textContent = e.message + '（' + (c.sec || '?') + '秒・' + (c.tries || 1) + '回送信）';
       done();
@@ -391,31 +448,30 @@
 
   // ── 結果：コピーされるのは本文だけ。メモと「ふれていない課題」は画面に出すだけ ──
   function showResult() {
-    var r = S.result, p = S.cur;
+    var r = S.result, p = S.cur, saveId = newId(), baseVersion = r.baseVersion;
     var untouched = r.untouched.length
-      ? '<div class="warnbox"><b>今日は話していない継続課題</b><br>' + r.untouched.map(function (x) { return '・' + esc(x); }).join('<br>')
-        + '<div style="font-size:12px;margin-top:4px">前回までのメモにあって、今日の文字起こしに出てこなかったものです。言い忘れなら下で足せます。</div></div>'
-      : '<div class="sub">前回までのメモの継続課題は、すべて今日の話に出ていました。</div>';
+      ? '<div class="warnbox"><b>今日ふれていない課題・確認事項</b><br>' + r.untouched.map(function (x) { return '・' + esc(x); }).join('<br>')
+        + '<div style="font-size:12px;margin-top:4px">原文と照らして確認してください。言い忘れなら下で足せます。</div></div>'
+      : '<div class="sub">' + (r.usedMemoAt ? '前回メモの継続課題は、今日の話にすべて出ていました。' : '初回なので、前回からの課題はありません。') + '</div>';
     $('main').innerHTML = '<div class="row" style="margin-bottom:8px"><button class="link" id="back" style="flex:none">← 文字起こしに戻る</button><div class="title" style="text-align:right">' + esc(p.name) + ' さん</div></div>'
       + '<div class="card"><div class="lbl">看護記録Ⅱの本文（iBow に貼るのはこれだけ）</div><div class="record" id="rec">' + esc(r.record) + '</div>'
-      + '<button class="primary big" id="confirm" style="margin-top:10px">本文をコピーしてメモを保存</button>'
-      + '<div class="hint">ふだんはこれを押します。本文をコピーし、今日の内容を足した経過メモ（いちばん下）を次回のために保存します。</div><div class="err" id="cerr"></div>'
+      + '<div class="lbl" style="margin-top:12px">前回までの経過メモ</div><div class="memo">' + esc(p.memo || 'なし（初回）') + '</div><label class="lbl" for="newMemo">次回に使う経過メモ（確認して直せます）</label><textarea id="newMemo" rows="7"></textarea><div class="sub" id="memoLen"></div><button class="primary big" id="confirm" style="margin-top:10px">本文をコピーしてメモを保存</button>'
+      + (r.logWarning ? '<div class="err">生成ログを保存できませんでした。管理者へ連絡してください。</div>' : '')
+      + '<div class="hint">ふだんはこれを押します。本文をコピーし、すぐ上の「次回に使う経過メモ」を保存します。</div><div class="err" id="cerr"></div><div id="conflict"></div>'
       + '<button class="link" id="copyOnly" style="margin-top:6px">本文をコピーだけする（メモは保存しない）</button>'
       + '<div class="hint">試しに作ったときや、今日の内容を次回に引き継ぎたくないとき。</div></div>'
       + '<div class="card"><div class="lbl">使った経過メモ：' + (r.usedMemoAt ? md(r.usedMemoAt) + ' 保存の分' : 'なし（初回）') + '</div>'
       + untouched
       + '<details style="margin-top:10px"' + (r.untouched.length ? ' open' : '') + '><summary>言い忘れを足して作り直す</summary>'
-      + '<textarea id="add" rows="3" style="margin-top:8px" placeholder="例：お通じは昨日あり。仙骨部の発赤なし。（キーボードのマイクで話して入力できます）"></textarea>'
+      + '<label for="add">言い忘れた内容</label><textarea id="add" rows="3" style="margin-top:8px" placeholder="例：お通じは昨日あり。仙骨部の発赤なし。（キーボードのマイクで話して入力できます）"></textarea>'
       + '<button id="regen" class="big" style="margin-top:8px">足して作り直す</button><div class="hint">今日の文字起こしに、ここに書いたことを足して本文を作り直します。</div><div class="err" id="rerr"></div></details></div>'
-      + '<div class="card"><details><summary>次回に使う経過メモ（保存前にここで直せます）</summary>'
-      + '<textarea id="newMemo" rows="9" style="margin-top:8px"></textarea><div class="sub" id="memoLen"></div></details></div>'
       + '<div class="sub" style="text-align:center">' + esc(timingText(r)) + '</div>';
     $('newMemo').value = r.memo;
-    var len = function () { $('memoLen').textContent = $('newMemo').value.trim().length + '字（600字まで）'; };
+    var len = function () { var n = $('newMemo').value.trim().length; $('memoLen').textContent = n + '字（目安400字・600字まで）' + (n > 600 ? '　長すぎて保存できません。経過を短くしてください' : ''); };
     $('newMemo').addEventListener('input', len); len();
     $('add').value = S.addition;
     $('add').addEventListener('input', function () { S.addition = $('add').value; });
-    $('back').onclick = showPatient;
+    $('back').onclick = function () { S.generation++; showPatient(); };
     $('regen').onclick = function () { generate($('regen'), $('rerr')); };
     $('copyOnly').onclick = async function () {
       var ok = await copyText(r.record);
@@ -427,9 +483,17 @@
       if (!ok) { $('cerr').textContent = 'コピーできませんでした。本文を長押しして選んでください'; return; }
       var done = busy($('confirm'), 'メモを保存中…');
       try {
-        var d = await api({ action: 'saveMemo', requestId: newId(), patientId: p.id, memo: $('newMemo').value, baseVersion: r.baseVersion, reason: '生成' });
+        var d = await api({ action: 'saveMemo', requestId: saveId, patientId: p.id, memo: $('newMemo').value, baseVersion: baseVersion, reason: '生成' });
         showDone('コピーしました。経過メモを保存しました');
-      } catch (e) { $('cerr').textContent = 'コピーはできています。メモは保存できませんでした：' + e.message; done(); }
+      } catch (e) { $('cerr').textContent = 'コピー済み。メモは保存できていない可能性があります：' + e.message; done();
+        if (/別の人/.test(e.message)) {
+          $('conflict').innerHTML = '<button id="loadCurrent">現在のメモを表示して比べる</button><div id="currentMemo"></div>';
+          $('loadCurrent').onclick = async function () { try { var latest = await api({ action: 'patient', patientId: p.id });
+            $('currentMemo').innerHTML = '<div class="lbl">現在のメモ</div><div class="memo">' + esc(latest.memo) + '</div><div class="hint">上の案は残っています。現在のメモを見て案を直し、保存ボタンを押してください。</div>';
+            baseVersion = latest.version; saveId = newId();
+          } catch (err) { $('cerr').textContent = err.message; } };
+        }
+      }
     };
   }
 
@@ -444,7 +508,7 @@
   async function copyText(t) {
     try { await navigator.clipboard.writeText(t); return true; } catch (e) {}
     try {
-      var ta = document.createElement('textarea'); ta.value = t; ta.setAttribute('readonly', ''); ta.style.position = 'absolute'; ta.style.left = '-9999px';
+      var ta = document.createElement('textarea'); ta.value = t; ta.setAttribute('readonly', ''); ta.setAttribute('aria-label', 'コピー用の本文'); ta.style.position = 'absolute'; ta.style.left = '-9999px';
       document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, t.length);
       var ok = document.execCommand('copy'); document.body.removeChild(ta); return ok;
     } catch (e) { return false; }
@@ -460,19 +524,29 @@
 
   // ── メモの手直しと前の版 ──
   function showEditMemo() {
-    var p = S.cur;
+    var p = S.cur, baseVersion = p.version;
     $('main').innerHTML = '<div class="row" style="margin-bottom:8px"><button class="link" id="back" style="flex:none">← 戻る</button><div class="title" style="text-align:right">' + esc(p.name) + ' さん</div></div>'
       + '<div class="card"><div class="lbl">経過メモを自分で直す</div><div class="hint" style="margin:0 0 6px">AI の書き間違いや、伝えておきたいことを直接書けます。次に記録を作るときから使われます。</div>'
-      + '<textarea id="m" rows="12"></textarea><div class="sub" id="ml"></div>'
-      + '<button class="primary big" id="save" style="margin-top:10px">このメモを保存</button><div class="err" id="merr"></div></div>';
+      + '<label for="m">自分のメモ案</label><textarea id="m" rows="12"></textarea><div class="sub" id="ml"></div>'
+      + '<button class="primary big" id="save" style="margin-top:10px">このメモを保存</button><div class="err" id="merr"></div><div id="editConflict"></div></div>';
     $('m').value = p.memo || '【経過】\n・\n【継続課題】\n・';
-    var len = function () { $('ml').textContent = $('m').value.trim().length + '字（600字まで）'; };
+    var len = function () { $('ml').textContent = $('m').value.trim().length + '字（目安400字・600字まで）'; };
     $('m').addEventListener('input', len); len();
     $('back').onclick = function () { showPatient(); };
     $('save').onclick = async function () {
       var done = busy($('save'), '保存中…'); $('merr').textContent = '';
-      try { await api({ action: 'saveMemo', requestId: newId(), patientId: p.id, memo: $('m').value, baseVersion: p.version, reason: '手直し' }); await openPatient(p.id); }
-      catch (e) { $('merr').textContent = e.message; done(); }
+      try { await api({ action: 'saveMemo', requestId: newId(), patientId: p.id, memo: $('m').value, baseVersion: baseVersion, reason: '手直し' }); await openPatient(p.id); }
+      catch (e) {
+        $('merr').textContent = e.message; done();
+        if (!/別の人/.test(e.message)) return;
+        try {
+          var latest = await api({ action: 'patient', patientId: p.id });
+          var comparison = HKstate.conflict($('m').value, latest);
+          $('editConflict').innerHTML = '<div class="lbl">現在のメモ</div><div class="memo">' + esc(comparison.current) + '</div><p>上に自分の案を残しています。どちらかを選んで、必要なら直してから保存してください。</p><button id="keepDraft">自分の案を使う</button><button id="useCurrent">現在のメモを使う</button>';
+          $('keepDraft').onclick = function () { baseVersion = comparison.baseVersion; $('merr').textContent = '自分の案を選びました。内容を確認して保存してください。'; $('editConflict').innerHTML = ''; };
+          $('useCurrent').onclick = function () { $('m').value = comparison.current; len(); baseVersion = comparison.baseVersion; $('merr').textContent = '現在のメモを選びました。内容を確認して保存してください。'; $('editConflict').innerHTML = ''; };
+        } catch (err) { $('merr').textContent = '案は残っています。現在のメモを読み込めませんでした：' + err.message; }
+      }
     };
   }
 
