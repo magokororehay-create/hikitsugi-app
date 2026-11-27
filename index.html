@@ -306,14 +306,14 @@
       try {
         var d = await api({ action: 'login', name: name, pin: pin, deviceId: S.dev });
         S.token = d.token; S.name = d.name; store('hk_token', d.token); store('hk_name', d.name);
-        S.patients = d.patients; showList();
+        S.patients = d.patients; S.promptLabel = d.promptLabel || ''; showList();
       } catch (e) { $('lerr').textContent = e.message; done(); }
     };
   }
 
   // ── 利用者の一覧（チャットの一覧にあたる）──
   async function refreshList() {
-    try { var d = await api({ action: 'list' }); S.patients = d.patients; S.name = d.name; store('hk_name', d.name); }
+    try { var d = await api({ action: 'list' }); S.patients = d.patients; S.name = d.name; S.promptLabel = d.promptLabel || ''; store('hk_name', d.name); }
     catch (e) { if (!S.token) return false; }
     return true;
   }
@@ -338,6 +338,8 @@
       + '<label class="lbl" for="newName">氏名（姓と名）</label><div class="row" style="margin-top:8px"><input type="text" id="newName" placeholder="氏名（姓と名）"><button id="add" style="flex:none">登録</button></div>'
       + '<label for="newNote" class="lbl">区別用メモ（同じ名前の人がいるとき）</label><input type="text" id="newNote" maxlength="40" placeholder="例：担当エリア">'
       + '<div class="sub">名前は打ち間違えても、あとから「名前を直す」で直せます。</div><div class="err" id="aerr"></div></details></div>'
+      + '<div class="card"><div class="row"><div><div class="lbl" style="margin:0">AI への指示文（自分専用）</div><div class="sub" style="margin:2px 0 0">今使っている指示文：' + esc(S.promptLabel || '…') + '</div></div>'
+      + '<button id="promptBtn" style="flex:none">見る・直す</button></div></div>'
       + '<div class="ok">' + esc(msg || '') + '</div>';
     $('paste').value = S.transcript;
     var onPaste = function () { S.transcript = $('paste').value; renderPick(); };
@@ -345,12 +347,75 @@
     renderPick();
     Array.prototype.forEach.call(document.querySelectorAll('.plist button'), function (b) { b.onclick = function () { openPatient(b.getAttribute('data-id')); }; });
     if ($('manage')) $('manage').onclick = function () { showManage(); };
+    $('promptBtn').onclick = function () { showPrompt(); };
     $('add').onclick = async function () {
       var n = $('newName').value.trim();
       if (!n) { $('aerr').textContent = '氏名を入れてください'; return; }
       var done = busy($('add'), '登録中…'); $('aerr').textContent = '';
       try { var d = await api({ action: 'addPatient', requestId: newId(), name: n, note: $('newNote').value }); S.patients = d.patients; showList(d.name + ' さんを登録しました'); }
       catch (e) { $('aerr').textContent = e.message; done(); }
+    };
+  }
+
+  // ── AI への指示文（自分専用）：職種のひな形から始めて、自分用に直す。版で残り、前の版に戻せる ──
+  // 直せるのは「記録の書き方」だけ。経過メモの作り方と出力の形は全員共通（サーバーの HIKITSUGI_RULES）で、ここには出さない。
+  async function showPrompt(msg) {
+    $('main').innerHTML = '<div class="card"><div class="sub">読み込み中…</div></div>';
+    var info;
+    try { info = await api({ action: 'prompt' }); } catch (e) { if (S.token) showList('指示文を読み込めませんでした：' + e.message); return; }
+    // 自分用がまだ無い人には、今使われている PT 用のひな形を見せておく（職種は未選択のまま。保存の前に選んでもらう）
+    var cur = info.current, base = cur ? cur.version : 0, role = cur ? cur.role : '', loaded = cur ? cur.text : info.templates.PT, reason = cur ? '手直し' : 'ひな形', leaveArmed = false;
+    var roleBtns = info.roles.map(function (r) { return '<button type="button" class="roleBtn' + (r === role ? ' primary' : '') + '" data-r="' + esc(r) + '">' + esc(r) + '用</button>'; }).join('');
+    var hist = info.history.map(function (h, i) {
+      return '<div class="hist"><div class="row"><span>版' + h.version + '・' + md(h.at) + '（' + esc(h.role) + '・' + esc({ '手直し': '直した', 'ひな形': 'ひな形から', '戻す': '前に戻した' }[h.reason] || h.reason) + '）</span>'
+        + (i === 0 ? '<small style="flex:none;color:var(--muted)">今の指示文</small>' : '<button type="button" style="flex:none" data-v="' + i + '">この版を入れる</button>') + '</div></div>';
+    }).join('');
+    $('main').innerHTML = '<div class="row" style="margin-bottom:8px"><button class="link" id="back" style="flex:none">← 利用者一覧へ</button><div class="title" style="text-align:right">AI への指示文（自分専用）</div></div>'
+      + '<div class="card"><div class="hint" style="margin:0">記録の書き方（何をどの順で・何字で・どんな言葉で書くか）を自分用に直せます。直しても他の人の記録には影響しません。'
+      + '経過メモの作り方と、iBow に貼る形のルールは全員共通で、ここでは変わりません。</div>'
+      + (cur ? '<div class="sub">今使っている指示文：' + esc(info.label) + '（' + md(cur.at) + ' 保存）</div>'
+             : '<div class="warnbox" style="margin-top:8px">まだ自分用の指示文がありません。今は PT 用のひな形で作っています。下で職種を選んで保存してください。</div>')
+      + '</div>'
+      + '<div class="card"><div class="lbl">① 職種のひな形（選ぶと下に入ります。保存するまで変わりません）</div><div class="row">' + roleBtns + '</div><div class="err" id="roleMsg"></div>'
+      + '<label class="lbl" for="pt" style="margin-top:12px;display:block">② 指示文（自由に直せます）</label>'
+      + '<textarea id="pt" rows="16" style="font-size:14px"></textarea><div class="sub" id="ptLen"></div>'
+      + '<div class="hint">【S】【O】【A】【P】の4つの見出しは消さないでください（記録はこの4項目で作ります）。1行目に日付を書く決まりも残してください。</div>'
+      + '<button class="primary big" id="savePt" style="margin-top:10px">この指示文を保存</button><div class="hint">保存すると、次に「看護記録Ⅱを作る」を押したときから使われます。</div><div class="err" id="perr"></div></div>'
+      + (hist ? '<div class="card"><div class="lbl">これまでの指示文（新しい順）</div><div class="hint" style="margin:0 0 6px">「この版を入れる」で上に入ります。保存すると前の版に戻ります。</div>' + hist + '</div>' : '')
+      + '<div class="ok">' + esc(msg || '') + '</div>';
+    var len = function () { $('ptLen').textContent = $('pt').value.trim().length + '字（8000字まで）'; };
+    var setText = function (t) { $('pt').value = t; len(); };
+    setText(loaded);
+    $('pt').addEventListener('input', function () { len(); if ($('pt').value.trim() !== loaded.trim()) reason = '手直し'; });
+    var changed = function () { return $('pt').value.trim() !== (cur ? cur.text : info.templates.PT).trim() || role !== (cur ? cur.role : ''); };
+    Array.prototype.forEach.call(document.querySelectorAll('.roleBtn'), function (b) {
+      var armed = false;
+      b.onclick = function () {
+        var r = b.getAttribute('data-r');
+        if ($('pt').value.trim() && $('pt').value.trim() !== info.templates[r].trim() && !armed) {
+          armed = true; b.textContent = r + '用に入れ替える'; b.classList.add('danger');
+          $('roleMsg').textContent = '今の文が「' + r + '用」のひな形に置き換わります。もう一度押すと入れ替えます（保存するまで確定しません）'; return;
+        }
+        role = r; loaded = info.templates[r]; setText(loaded); reason = 'ひな形'; $('roleMsg').textContent = '';
+        Array.prototype.forEach.call(document.querySelectorAll('.roleBtn'), function (x) { x.classList.toggle('primary', x === b); x.classList.remove('danger'); x.textContent = x.getAttribute('data-r') + '用'; });
+        armed = false;
+      };
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-v]'), function (b) {
+      b.onclick = function () { var h = info.history[Number(b.getAttribute('data-v'))]; role = h.role; loaded = h.text; setText(h.text); reason = '戻す';
+        Array.prototype.forEach.call(document.querySelectorAll('.roleBtn'), function (x) { x.classList.toggle('primary', x.getAttribute('data-r') === role); });
+        $('perr').textContent = '版' + h.version + 'を入れました。「この指示文を保存」で戻ります。'; $('pt').scrollIntoView({ block: 'center' }); };
+    });
+    $('savePt').onclick = async function () {
+      if (!role) { $('perr').textContent = '先に①で職種を選んでください'; return; }
+      var done = busy($('savePt'), '保存中…'); $('perr').textContent = '';
+      try { var d = await api({ action: 'savePrompt', requestId: newId(), role: role, prompt: $('pt').value, baseVersion: base, reason: reason });
+            S.promptLabel = d.label; showPrompt('保存しました（' + d.label + '）。次の作成からこの指示文を使います'); }
+      catch (e) { $('perr').textContent = e.message; done(); }
+    };
+    $('back').onclick = function () {
+      if (changed() && !leaveArmed) { leaveArmed = true; $('back').textContent = '← 保存せずに戻る（もう一度押す）'; return; }
+      showList();
     };
   }
 
@@ -418,7 +483,8 @@
       + memoCard(p)
       + '<div class="card"><label for="visitDate">訪問日</label><div class="row"><input type="date" id="visitDate"><button id="yesterday" type="button">昨日</button><button id="today" type="button">今日</button></div><label class="lbl" for="tx">文字起こし</label><textarea id="tx" rows="7" placeholder="ボイスメモの文字起こしを貼り付け"></textarea>'
       + '<button class="primary big" id="gen" style="margin-top:10px">看護記録Ⅱを作る</button>'
-      + '<div class="hint">文字起こしと上の経過メモから、AI が本文を作ります（10秒ほど）。まだ保存はされません。</div><div class="err" id="gerr"></div>'
+      + '<div class="hint">文字起こしと上の経過メモから、AI が本文を作ります（10秒ほど）。まだ保存はされません。'
+      + (S.promptLabel ? '使う指示文：' + esc(S.promptLabel) + '（利用者一覧のいちばん下で直せます）' : '') + '</div><div class="err" id="gerr"></div>'
       + '<div class="ok">' + esc(msg || '') + '</div></div>';
     function localDate(offset) { var d = new Date(); d.setDate(d.getDate() + offset); return d.getFullYear() + '-' + ('0' + (d.getMonth()+1)).slice(-2) + '-' + ('0'+d.getDate()).slice(-2); }
     $('visitDate').value = S.visitDate || localDate(0); S.visitDate = $('visitDate').value;
