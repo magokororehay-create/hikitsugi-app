@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>記録の下書き（引き継ぎメモ）</title>
+<title>看護記録Ⅱ作成</title>
+<meta name="apple-mobile-web-app-title" content="看護記録Ⅱ作成">
 <style>
   :root { --bg:#f4f7f7; --card:#fff; --line:#dce4e3; --text:#1f2328; --sub:#56635f; --muted:#87918e;
           --accent:#00877b; --accent-bg:#e3f4f2; --warn:#7a5200; --warn-bg:#fff4d6; --danger:#b42318; --danger-bg:#fdecea; --ok:#1a7f37; }
@@ -40,12 +41,20 @@
   .hist:first-child { border-top:none; }
   details summary { cursor:pointer; font-size:13px; color:var(--sub); }
   .hidden { display:none; }
+  button.danger { background:var(--danger-bg); border-color:var(--danger); color:var(--danger); }
+  .mrow { border-top:1px solid var(--line); padding:10px 0; }
+  .mrow:first-of-type { border-top:none; }
+  .mname { font-size:15px; min-width:5em; overflow-wrap:anywhere; }
+  .mrow .err { min-height:0; }
+  .help summary { font-size:14px; color:var(--accent); font-weight:600; }
+  .help ol { margin:8px 0 0; padding-left:1.3em; font-size:13px; line-height:1.7; color:var(--sub); }
+  .hint { font-size:12px; color:var(--muted); margin:4px 0 0; line-height:1.5; }
 </style>
 </head>
 <body>
 <script>if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') document.write('<script src="mock.js"><\/script>');</script>
 <script src="match.js"></script>
-<header><h1>記録の下書き</h1><small id="who"></small><button class="link hidden" id="logout">ログアウト</button></header>
+<header><h1>看護記録Ⅱ作成</h1><small id="who"></small><button class="link hidden" id="logout">ログアウト</button></header>
 <main id="main"></main>
 <script>
 (function () {
@@ -76,7 +85,9 @@
     patient: { gap: 5000, sends: 3, each: 25000 },
     logout: { gap: 0, sends: 1, each: 10000 },
     saveMemo: { gap: 8000, sends: 3, each: 40000 },
-    addPatient: { gap: 8000, sends: 3, each: 40000 }
+    addPatient: { gap: 8000, sends: 3, each: 40000 },
+    renamePatient: { gap: 8000, sends: 3, each: 40000 },
+    removePatient: { gap: 8000, sends: 3, each: 40000 }
   };
 
   function post(req, ms) {
@@ -259,25 +270,65 @@
     setWho(); S.cur = null; S.result = null; S.addition = '';
     var rows = S.patients.map(function (p) {
       return '<button data-id="' + esc(p.id) + '"><span>' + esc(p.name) + '</span><small>'
-        + (p.memoAt ? 'メモ ' + md(p.memoAt) + ' 更新' : 'メモなし') + '</small></button>';
+        + (p.memoAt ? '前回 ' + md(p.memoAt) : 'はじめて') + ' ›</small></button>';
     }).join('');
-    $('main').innerHTML = '<div class="card"><div class="lbl">文字起こしを貼る（冒頭の名前から利用者を選びます）</div>'
+    $('main').innerHTML = '<details class="card help"><summary>使い方（3ステップ）</summary><ol>'
+      + '<li>ボイスメモの文字起こしを下に貼る（冒頭で利用者の名前を言うと、自動で選ばれます）</li>'
+      + '<li>利用者の画面で「看護記録Ⅱを作る」を押す（前回までの経過メモも使って、AIが本文を作ります）</li>'
+      + '<li>「本文をコピーしてメモを保存」を押し、iBow の看護記録Ⅱに貼る</li></ol></details>'
+      + '<div class="card"><div class="lbl">① 文字起こしを貼る</div>'
       + '<textarea id="paste" rows="4" placeholder="ボイスメモの文字起こしを貼り付け"></textarea><div id="pick"></div></div>'
-      + '<div class="card"><div class="lbl">利用者を選ぶ</div><div class="plist">' + (rows || '<div class="sub">まだ利用者がいません。下から追加してください。</div>') + '</div>'
-      + '<details style="margin-top:12px"><summary>＋ 利用者を追加</summary><div class="row" style="margin-top:8px"><input type="text" id="newName" placeholder="氏名"><button id="add" style="flex:none">追加</button></div><div class="err" id="aerr"></div></details></div>'
+      + '<div class="card"><div class="row"><div class="lbl" style="margin:0">② 利用者を選ぶ</div>'
+      + (S.patients.length ? '<button class="link" id="manage" style="flex:none">名前を直す・一覧から外す</button>' : '') + '</div>'
+      + '<div class="sub" style="margin-top:2px">押すと、その人の経過メモと作成画面が開きます。右は前回メモを保存した日です。</div>'
+      + '<div class="plist">' + (rows || '<div class="sub">まだ利用者がいません。下の「＋ 利用者を追加」から登録してください。</div>') + '</div>'
+      + '<details style="margin-top:12px"' + (S.patients.length ? '' : ' open') + '><summary>＋ 利用者を追加</summary>'
+      + '<div class="row" style="margin-top:8px"><input type="text" id="newName" placeholder="氏名（姓と名）"><button id="add" style="flex:none">登録</button></div>'
+      + '<div class="sub">名前は打ち間違えても、あとから「名前を直す」で直せます。</div><div class="err" id="aerr"></div></details></div>'
       + '<div class="ok">' + esc(msg || '') + '</div>';
     $('paste').value = S.transcript;
     var onPaste = function () { S.transcript = $('paste').value; renderPick(); };
     $('paste').addEventListener('input', onPaste);
     renderPick();
     Array.prototype.forEach.call(document.querySelectorAll('.plist button'), function (b) { b.onclick = function () { openPatient(b.getAttribute('data-id')); }; });
+    if ($('manage')) $('manage').onclick = function () { showManage(); };
     $('add').onclick = async function () {
       var n = $('newName').value.trim();
       if (!n) { $('aerr').textContent = '氏名を入れてください'; return; }
-      var done = busy($('add'), '追加中…'); $('aerr').textContent = '';
-      try { var d = await api({ action: 'addPatient', requestId: newId(), name: n }); S.patients = d.patients; showList(d.name + ' さんを追加しました'); }
+      var done = busy($('add'), '登録中…'); $('aerr').textContent = '';
+      try { var d = await api({ action: 'addPatient', requestId: newId(), name: n }); S.patients = d.patients; showList(d.name + ' さんを登録しました'); }
       catch (e) { $('aerr').textContent = e.message; done(); }
     };
+  }
+
+  // ── 利用者の名前を直す・一覧から外す（外してもシートには残る）──
+  function showManage(msg) {
+    var rows = S.patients.map(function (p) {
+      return '<div class="mrow" data-id="' + esc(p.id) + '"><div class="row"><span class="mname">' + esc(p.name) + '</span>'
+        + '<button class="ren" style="flex:none">名前を直す</button><button class="rm" style="flex:none">一覧から外す</button></div>'
+        + '<div class="medit hidden"><div class="row" style="margin-top:6px"><input type="text" class="nn" value="' + esc(p.name) + '"><button class="primary sv" style="flex:none">保存</button><button class="cn" style="flex:none">やめる</button></div></div>'
+        + '<div class="err"></div></div>';
+    }).join('');
+    $('main').innerHTML = '<div class="row" style="margin-bottom:8px"><button class="link" id="back" style="flex:none">← 利用者一覧へ</button><div class="title" style="text-align:right">名前を直す・一覧から外す</div></div>'
+      + '<div class="card"><div class="sub" style="margin:0 0 6px">「一覧から外す」は2回押すと外れます。終了した人や、間違えて登録した人に使います。外しても経過メモはシートに残ります（戻すときは管理者がシートで戻せます）。</div>'
+      + (rows || '<div class="sub">利用者がいません。</div>') + '</div><div class="ok">' + esc(msg || '') + '</div>';
+    $('back').onclick = function () { showList(); };
+    Array.prototype.forEach.call(document.querySelectorAll('.mrow'), function (r) {
+      var id = r.getAttribute('data-id'), q = function (c) { return r.querySelector(c); }, armed = false;
+      q('.ren').onclick = function () { q('.medit').classList.remove('hidden'); q('.nn').focus(); };
+      q('.cn').onclick = function () { q('.medit').classList.add('hidden'); q('.err').textContent = ''; };
+      q('.sv').onclick = async function () {
+        var done = busy(q('.sv'), '保存中…'); q('.err').textContent = '';
+        try { var d = await api({ action: 'renamePatient', requestId: newId(), patientId: id, name: q('.nn').value }); S.patients = d.patients; showManage('「' + d.name + '」に直しました'); }
+        catch (e) { q('.err').textContent = e.message; done(); }
+      };
+      q('.rm').onclick = async function () {
+        if (!armed) { armed = true; q('.rm').textContent = '本当に外す'; q('.rm').classList.add('danger'); q('.err').textContent = 'もう一度押すと一覧から外れます'; return; }
+        var done = busy(q('.rm'), '外しています…'); q('.err').textContent = '';
+        try { var d = await api({ action: 'removePatient', requestId: newId(), patientId: id }); S.patients = d.patients; showManage(d.name + ' さんを一覧から外しました'); }
+        catch (e) { q('.err').textContent = e.message; done(); }
+      };
+    });
   }
 
   function renderPick() {
@@ -285,7 +336,8 @@
     if (!S.transcript.trim()) { box.innerHTML = ''; return; }
     var hit = window.matchPatient(S.transcript, S.patients);
     box.innerHTML = hit
-      ? '<div class="pick">冒頭から <b>' + esc(hit.name) + '</b> さんを見つけました</div><button class="primary big" id="openHit" style="margin-top:8px">' + esc(hit.name) + ' さんの記録を作る</button>'
+      ? '<div class="pick">冒頭から <b>' + esc(hit.name) + '</b> さんを見つけました</div><button class="primary big" id="openHit" style="margin-top:8px">' + esc(hit.name) + ' さんの作成画面へ進む</button>'
+        + '<div class="sub">違う人なら、下の一覧から選んでください（貼った文はそのまま使います）。</div>'
       : '<div class="sub">冒頭に登録済みの名前が見つかりません。下の一覧から選んでください（貼った文はそのまま使います）。</div>';
     if (hit) $('openHit').onclick = function () { openPatient(hit.id); };
   }
@@ -299,17 +351,19 @@
   }
 
   function memoCard(p) {
-    return '<div class="card"><div class="lbl">引き継ぎメモ' + (p.memoAt ? '（' + md(p.memoAt) + ' ' + esc(p.memoBy) + '・版' + p.version + '）' : '') + '</div>'
-      + (p.memo ? '<div class="memo">' + esc(p.memo) + '</div>' : '<div class="sub">まだありません。今日の記録を作ると、今日の内容からメモができます。</div>')
-      + '<div class="row" style="margin-top:8px"><button id="editMemo">メモを手直し</button><button id="showHist"' + (p.history.length ? '' : ' disabled') + '>前の版を見る</button></div></div>';
+    return '<div class="card"><div class="lbl">前回までの経過メモ' + (p.memoAt ? '（' + md(p.memoAt) + ' ' + esc(p.memoBy) + ' 保存）' : '') + '</div>'
+      + '<div class="hint" style="margin:0 0 6px">AI が今日の記録を書くときに「前回までの様子」として読みます。記録を確定するたびに自動で書き替わります。</div>'
+      + (p.memo ? '<div class="memo">' + esc(p.memo) + '</div>' : '<div class="sub">まだありません。今日の記録を作って確定すると、今日の内容からメモができます。</div>')
+      + '<div class="row" style="margin-top:8px"><button id="editMemo">メモを自分で直す</button><button id="showHist"' + (p.history.length ? '' : ' disabled') + '>前のメモに戻す</button></div></div>';
   }
 
   function showPatient(msg) {
     var p = S.cur;
-    $('main').innerHTML = '<div class="row" style="margin-bottom:8px"><button class="link" id="back" style="flex:none">← 一覧</button><div class="title" style="text-align:right">' + esc(p.name) + ' さん</div></div>'
+    $('main').innerHTML = '<div class="row" style="margin-bottom:8px"><button class="link" id="back" style="flex:none">← 利用者一覧へ</button><div class="title" style="text-align:right">' + esc(p.name) + ' さん</div></div>'
       + memoCard(p)
       + '<div class="card"><div class="lbl">今日の文字起こし</div><textarea id="tx" rows="7" placeholder="ボイスメモの文字起こしを貼り付け"></textarea>'
-      + '<button class="primary big" id="gen" style="margin-top:10px">記録の下書きを作る</button><div class="err" id="gerr"></div>'
+      + '<button class="primary big" id="gen" style="margin-top:10px">看護記録Ⅱを作る</button>'
+      + '<div class="hint">文字起こしと上の経過メモから、AI が本文を作ります（10秒ほど）。まだ保存はされません。</div><div class="err" id="gerr"></div>'
       + '<div class="ok">' + esc(msg || '') + '</div></div>';
     $('tx').value = S.transcript;
     $('tx').addEventListener('input', function () { S.transcript = $('tx').value; });
@@ -339,19 +393,21 @@
   function showResult() {
     var r = S.result, p = S.cur;
     var untouched = r.untouched.length
-      ? '<div class="warnbox"><b>今日は話していない継続課題</b><br>' + r.untouched.map(function (x) { return '・' + esc(x); }).join('<br>') + '</div>'
-      : '<div class="sub">前のメモの継続課題は、すべて今日の話に出ていました。</div>';
+      ? '<div class="warnbox"><b>今日は話していない継続課題</b><br>' + r.untouched.map(function (x) { return '・' + esc(x); }).join('<br>')
+        + '<div style="font-size:12px;margin-top:4px">前回までのメモにあって、今日の文字起こしに出てこなかったものです。言い忘れなら下で足せます。</div></div>'
+      : '<div class="sub">前回までのメモの継続課題は、すべて今日の話に出ていました。</div>';
     $('main').innerHTML = '<div class="row" style="margin-bottom:8px"><button class="link" id="back" style="flex:none">← 文字起こしに戻る</button><div class="title" style="text-align:right">' + esc(p.name) + ' さん</div></div>'
-      + '<div class="card"><div class="lbl">記録の下書き（これだけがコピーされます）</div><div class="record" id="rec">' + esc(r.record) + '</div>'
-      + '<button class="primary big" id="confirm" style="margin-top:10px">本文をコピーして確定</button>'
-      + '<div class="sub">確定すると、下の更新案が引き継ぎメモとして保存されます。</div><div class="err" id="cerr"></div>'
-      + '<button class="link" id="copyOnly">コピーだけ（メモは更新しない）</button></div>'
-      + '<div class="card"><div class="lbl">使った引き継ぎメモ：' + (r.usedMemoAt ? md(r.usedMemoAt) + ' 更新（版' + r.baseVersion + '）' : 'なし（初回）') + '</div>'
+      + '<div class="card"><div class="lbl">看護記録Ⅱの本文（iBow に貼るのはこれだけ）</div><div class="record" id="rec">' + esc(r.record) + '</div>'
+      + '<button class="primary big" id="confirm" style="margin-top:10px">本文をコピーしてメモを保存</button>'
+      + '<div class="hint">ふだんはこれを押します。本文をコピーし、今日の内容を足した経過メモ（いちばん下）を次回のために保存します。</div><div class="err" id="cerr"></div>'
+      + '<button class="link" id="copyOnly" style="margin-top:6px">本文をコピーだけする（メモは保存しない）</button>'
+      + '<div class="hint">試しに作ったときや、今日の内容を次回に引き継ぎたくないとき。</div></div>'
+      + '<div class="card"><div class="lbl">使った経過メモ：' + (r.usedMemoAt ? md(r.usedMemoAt) + ' 保存の分' : 'なし（初回）') + '</div>'
       + untouched
-      + '<details style="margin-top:10px"' + (r.untouched.length ? ' open' : '') + '><summary>話して付け足す → 作り直す</summary>'
+      + '<details style="margin-top:10px"' + (r.untouched.length ? ' open' : '') + '><summary>言い忘れを足して作り直す</summary>'
       + '<textarea id="add" rows="3" style="margin-top:8px" placeholder="例：お通じは昨日あり。仙骨部の発赤なし。（キーボードのマイクで話して入力できます）"></textarea>'
-      + '<button id="regen" class="big" style="margin-top:8px">付け足して作り直す</button><div class="err" id="rerr"></div></details></div>'
-      + '<div class="card"><details><summary>引き継ぎメモの更新案（確定で保存・ここで直せます）</summary>'
+      + '<button id="regen" class="big" style="margin-top:8px">足して作り直す</button><div class="hint">今日の文字起こしに、ここに書いたことを足して本文を作り直します。</div><div class="err" id="rerr"></div></details></div>'
+      + '<div class="card"><details><summary>次回に使う経過メモ（保存前にここで直せます）</summary>'
       + '<textarea id="newMemo" rows="9" style="margin-top:8px"></textarea><div class="sub" id="memoLen"></div></details></div>'
       + '<div class="sub" style="text-align:center">' + esc(timingText(r)) + '</div>';
     $('newMemo').value = r.memo;
@@ -372,7 +428,7 @@
       var done = busy($('confirm'), 'メモを保存中…');
       try {
         var d = await api({ action: 'saveMemo', requestId: newId(), patientId: p.id, memo: $('newMemo').value, baseVersion: r.baseVersion, reason: '生成' });
-        showDone('コピーしました。引き継ぎメモを保存しました（版' + d.version + '）');
+        showDone('コピーしました。経過メモを保存しました');
       } catch (e) { $('cerr').textContent = 'コピーはできています。メモは保存できませんでした：' + e.message; done(); }
     };
   }
@@ -398,7 +454,7 @@
     S.transcript = ''; S.addition = ''; S.result = null;   // 文字起こしは画面からも消す
     $('main').innerHTML = '<div class="card"><div class="title">' + esc(msg) + '</div>'
       + '<div class="sub" style="margin-top:8px">iBow で利用者を開き、看護記録Ⅱに貼って内容を確認してから提出してください。</div>'
-      + '<button class="primary big" id="toList" style="margin-top:14px">一覧へ戻る</button></div>';
+      + '<button class="primary big" id="toList" style="margin-top:14px">利用者一覧へ戻る</button></div>';
     $('toList').onclick = async function () { await refreshList(); if (S.token) showList(); };
   }
 
@@ -406,8 +462,9 @@
   function showEditMemo() {
     var p = S.cur;
     $('main').innerHTML = '<div class="row" style="margin-bottom:8px"><button class="link" id="back" style="flex:none">← 戻る</button><div class="title" style="text-align:right">' + esc(p.name) + ' さん</div></div>'
-      + '<div class="card"><div class="lbl">引き継ぎメモを手直し</div><textarea id="m" rows="12"></textarea><div class="sub" id="ml"></div>'
-      + '<button class="primary big" id="save" style="margin-top:10px">保存</button><div class="err" id="merr"></div></div>';
+      + '<div class="card"><div class="lbl">経過メモを自分で直す</div><div class="hint" style="margin:0 0 6px">AI の書き間違いや、伝えておきたいことを直接書けます。次に記録を作るときから使われます。</div>'
+      + '<textarea id="m" rows="12"></textarea><div class="sub" id="ml"></div>'
+      + '<button class="primary big" id="save" style="margin-top:10px">このメモを保存</button><div class="err" id="merr"></div></div>';
     $('m').value = p.memo || '【経過】\n・\n【継続課題】\n・';
     var len = function () { $('ml').textContent = $('m').value.trim().length + '字（600字まで）'; };
     $('m').addEventListener('input', len); len();
@@ -422,12 +479,12 @@
   function showHistory() {
     var p = S.cur;
     var rows = p.history.map(function (h, i) {
-      return '<div class="hist"><div class="row"><span>版' + h.version + '・' + md(h.time) + ' ' + esc(h.by) + '（' + esc(h.reason) + '）</span>'
-        + (i === 0 ? '<small style="flex:none;color:var(--muted)">今の版</small>' : '<button style="flex:none" data-i="' + i + '">この版に戻す</button>') + '</div>'
+      return '<div class="hist"><div class="row"><span>' + md(h.time) + ' ' + esc(h.by) + '（' + esc({ '生成': '記録から', '手直し': '手で直した', '戻す': '前に戻した' }[h.reason] || h.reason) + '）</span>'
+        + (i === 0 ? '<small style="flex:none;color:var(--muted)">今のメモ</small>' : '<button style="flex:none" data-i="' + i + '">このメモに戻す</button>') + '</div>'
         + '<details><summary>中身を見る</summary><div class="memo" style="margin-top:6px">' + esc(h.memo) + '</div></details></div>';
     }).join('');
     $('main').innerHTML = '<div class="row" style="margin-bottom:8px"><button class="link" id="back" style="flex:none">← 戻る</button><div class="title" style="text-align:right">' + esc(p.name) + ' さん</div></div>'
-      + '<div class="card"><div class="lbl">引き継ぎメモの前の版（新しい順）</div>' + rows + '<div class="err" id="herr"></div></div>';
+      + '<div class="card"><div class="lbl">これまでの経過メモ（新しい順）</div><div class="hint" style="margin:0 0 6px">AI の更新でおかしくなったときに、前のメモに戻せます。「中身を見る」で確かめてから戻してください。</div>' + rows + '<div class="err" id="herr"></div></div>';
     $('back').onclick = function () { showPatient(); };
     Array.prototype.forEach.call(document.querySelectorAll('[data-i]'), function (b) {
       b.onclick = async function () {
