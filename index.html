@@ -65,17 +65,28 @@
   function busy(btn, label) { var old = btn.textContent; btn.disabled = true; btn.textContent = label; return function () { btn.disabled = false; btn.textContent = old; }; }
 
   // GAS の応答が JSON でない（Google 側の一時障害）ときや通信の失敗は、同じ requestId で最大3回まで送り直す。
+  // 1回の待ちの上限。GAS の処理は生成でも10秒前後なので、これを超えたら Google 側の応答の詰まりとみて送り直す
+  // （同じ requestId なので AI は二重に呼ばれず、控えの結果が返る）。
+  var WAIT_MS = { generate: 40000 };
   async function api(req) {
     if (window.MOCK_READY) await window.MOCK_READY;
     req.token = S.token;
-    var res = null, last = null;
+    var res = null, t0 = Date.now(), tries = 0;
     for (var i = 0; i < 4; i++) {
+      tries++;
+      var ctl = window.AbortController ? new AbortController() : null;
+      var timer = ctl ? setTimeout(function () { ctl.abort(); }, WAIT_MS[req.action] || 25000) : null;
       try {
         if (window.MOCK_API) res = await window.MOCK_API(JSON.parse(JSON.stringify(req)));
-        else res = await (await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(req) })).json();
+        else res = await (await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(req), signal: ctl ? ctl.signal : undefined })).json();
         break;
-      } catch (e) { last = e; res = null; if (!req.requestId && req.action !== 'list' && req.action !== 'patient') break; await sleep(1000 * Math.pow(2, i)); }
+      } catch (e) {
+        res = null;
+        if (!req.requestId && req.action !== 'list' && req.action !== 'patient') break;
+        await sleep(1000 * Math.pow(2, i));
+      } finally { if (timer) clearTimeout(timer); }
     }
+    S.lastCall = { action: req.action, sec: Math.round((Date.now() - t0) / 100) / 10, tries: tries };
     if (!res) throw new Error('通信できませんでした。電波の良い所でもう一度押してください');
     if (!res.ok) {
       if (res.authError && req.action !== 'login') { S.token = ''; store('hk_token', null); showLogin(res.error); }
@@ -211,7 +222,8 @@
       + '<textarea id="add" rows="3" style="margin-top:8px" placeholder="例：お通じは昨日あり。仙骨部の発赤なし。（キーボードのマイクで話して入力できます）"></textarea>'
       + '<button id="regen" class="big" style="margin-top:8px">付け足して作り直す</button><div class="err" id="rerr"></div></details></div>'
       + '<div class="card"><details><summary>引き継ぎメモの更新案（確定で保存・ここで直せます）</summary>'
-      + '<textarea id="newMemo" rows="9" style="margin-top:8px"></textarea><div class="sub" id="memoLen"></div></details></div>';
+      + '<textarea id="newMemo" rows="9" style="margin-top:8px"></textarea><div class="sub" id="memoLen"></div></details></div>'
+      + '<div class="sub" style="text-align:center">' + esc(timingText(r)) + '</div>';
     $('newMemo').value = r.memo;
     var len = function () { $('memoLen').textContent = $('newMemo').value.trim().length + '字（600字まで）'; };
     $('newMemo').addEventListener('input', len); len();
@@ -233,6 +245,14 @@
         showDone('コピーしました。引き継ぎメモを保存しました（版' + d.version + '）');
       } catch (e) { $('cerr').textContent = 'コピーはできています。メモは保存できませんでした：' + e.message; done(); }
     };
+  }
+
+  // かかった時間の内訳（遅いときの原因を見分ける）：全体＝画面で測った時間、処理＝GAS の中、AI＝Gemini の応答。
+  function timingText(r) {
+    var c = S.lastCall && S.lastCall.action === 'generate' ? S.lastCall : null, t = r.timing || {};
+    if (!c) return '';
+    return 'かかった時間 ' + c.sec + '秒（処理 ' + (t.serverSec != null ? t.serverSec : '?') + '秒・うちAI ' + (t.aiSec != null ? t.aiSec : '?') + '秒'
+      + (c.tries > 1 ? '・送り直し ' + (c.tries - 1) + '回' : '') + '）';
   }
 
   async function copyText(t) {
