@@ -41,6 +41,7 @@
   .hist:first-child { border-top:none; }
   details summary { cursor:pointer; font-size:13px; color:var(--sub); }
   .hidden { display:none; }
+  .record.live { margin-top:10px; border-style:solid; border-color:var(--accent); background:var(--accent-bg); }
   button.danger { background:var(--danger-bg); border-color:var(--danger); color:var(--danger); }
   .mrow { border-top:1px solid var(--line); padding:10px 0; }
   .mrow:first-of-type { border-top:none; }
@@ -61,6 +62,8 @@
 <script>
 (function () {
   var API_URL = 'https://script.google.com/macros/s/AKfycbxEsSU8pS2Vzz8VLGzk-BjXisQEZWKNl6nA3rFjFoSux174r24znrIM2fv-5QhQn5jo/exec';   // GAS の /exec（デプロイ手順.md）
+  // 作成だけを受け持つ Cloudflare Worker（hikitsugi_gas/worker）。本文を流して返す。空にすると GAS だけで作る（元に戻す手段）。
+  var GEN_URL = 'https://hikitsugi-gen.magokororeha-y.workers.dev';
   // 文字起こしは端末にも保存しない（画面を閉じれば消える）。
   var S = { token: load('hk_token'), dev: load('hk_dev') || newId(), name: load('hk_name'), patients: [], cur: null,
             transcript: '', addition: '', result: null, owner: null, generation: 0, visitDate: '' };
@@ -464,6 +467,7 @@
   async function openPatient(id) {
     Object.assign(S, HKstate.open(S, id));
     var generation = S.generation;
+    fetchTicket(id);   // 作成の許可証は、利用者の読み込みと並べて裏でもらっておく（作るときに待たない）
     $('main').innerHTML = '<div class="card"><div class="sub">読み込み中…</div></div>';
     try { var patient = await api({ action: 'patient', patientId: id }); if (generation !== S.generation || patient.id !== id) return; S.cur = patient; }
     catch (e) { if (generation === S.generation && S.token) showList('読み込めませんでした：' + e.message); return; }
@@ -499,11 +503,90 @@
     $('gen').onclick = function () { generate($('gen'), $('gerr')); };
   }
 
+  // ── Cloudflare での作成（本文を流して出す）──
+  // 許可証：Worker が GAS に PIN の token を確かめてもらい、経過メモ・指示文を入れて署名したもの（10分有効）。
+  var ticketWait = null;
+  function genFetch(path, body, signal) {
+    if (window.MOCK_GEN) return window.MOCK_GEN(path, body);
+    return fetch(GEN_URL + path, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), signal: signal });
+  }
+  function ticketFor(pid) { var t = S.ticket; return t && t.patientId === pid && t.token === S.token && t.exp * 1000 > Date.now() + 30000 ? t : null; }
+  function fetchTicket(pid) {
+    if (!GEN_URL || (window.MOCK_API && !window.MOCK_GEN)) return Promise.resolve(null);
+    if (ticketFor(pid)) return Promise.resolve(S.ticket);
+    var token = S.token, ctl = window.AbortController ? new AbortController() : null, timer = ctl ? setTimeout(function () { ctl.abort(); }, 20000) : null;
+    ticketWait = genFetch('/ticket', { token: token, patientId: pid }, ctl ? ctl.signal : undefined)
+      .then(function (r) { return r.json(); })
+      .then(function (d) { if (timer) clearTimeout(timer); if (d && d.ok && token === S.token) { S.ticket = { patientId: d.patientId, ticket: d.ticket, exp: d.exp, token: token }; return S.ticket; } return null; },
+            function () { if (timer) clearTimeout(timer); return null; });
+    return ticketWait;
+  }
+
+  // { ok, result } か { ok:false, error, fallback }。fallback=true なら GAS の作成に切り替えてよい（Worker に届かない・許可証切れ・途中で切れた）。
+  async function streamGenerate(req, onRec) {
+    var tk = ticketFor(req.patientId) || await Promise.race([fetchTicket(req.patientId), sleep(6000).then(function () { return null; })]);
+    tk = ticketFor(req.patientId);
+    if (!tk) return { ok: false, fallback: true, why: '許可証なし' };
+    var ctl = window.AbortController ? new AbortController() : null, gotAny = false;
+    var firstTimer = ctl ? setTimeout(function () { if (!gotAny) ctl.abort(); }, 15000) : null;   // 15秒たっても何も来なければ見切る
+    var allTimer = ctl ? setTimeout(function () { ctl.abort(); }, 120000) : null;
+    var stop = function () { if (firstTimer) clearTimeout(firstTimer); if (allTimer) clearTimeout(allTimer); };
+    try {
+      var res = await genFetch('/generate', { ticket: tk.ticket, token: tk.token, patientId: req.patientId, requestId: req.requestId,
+        transcript: req.transcript, addition: req.addition, visitDate: req.visitDate }, ctl ? ctl.signal : undefined);
+      if (res.status === 401) { S.ticket = null; stop(); return { ok: false, fallback: true, why: '許可証切れ' }; }
+      if (res.status !== 200) { var j = null; try { j = await res.json(); } catch (e) {} stop(); return j && j.error && res.status === 400 && !j.ticketError ? { ok: false, error: j.error } : { ok: false, fallback: true, why: 'HTTP ' + res.status }; }
+      var reader = res.body.getReader(), td = new TextDecoder(), buf = '';
+      for (;;) {
+        var step = await reader.read();
+        if (step.done) break;
+        buf += td.decode(step.value, { stream: true });
+        var i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          var line = buf.slice(0, i); buf = buf.slice(i + 1);
+          if (!line) continue;
+          var ev = JSON.parse(line);
+          gotAny = true;
+          if (ev.t === 'rec') onRec(ev.s);
+          else if (ev.t === 'reset') onRec('');
+          else if (ev.t === 'done') { stop(); return { ok: true, result: ev.r }; }
+          else if (ev.t === 'error') { stop(); return { ok: false, error: ev.e }; }
+        }
+      }
+      stop(); return { ok: false, fallback: true, why: '途中で切れた' };
+    } catch (e) { stop(); return { ok: false, fallback: true, why: gotAny ? '途中で切れた' : '届かない' }; }
+  }
+
   async function generate(btn, errBox) {
     if (S.transcript.trim().length < 20) { errBox.textContent = '文字起こしを貼ってください'; return; }
     var patientId = S.cur.id, generation = ++S.generation, requestId = newId();
     var done = busy(btn, '作成中…'), t0 = Date.now(); errBox.textContent = '';
     var tick = setInterval(function () { btn.textContent = '作成中…（' + Math.round((Date.now() - t0) / 1000) + '秒）'; }, 1000);
+    // まず Cloudflare で（本文が届いた所から下に流して見せる）。だめなら下の GAS の作成に切り替える。
+    if (GEN_URL && (!window.MOCK_API || window.MOCK_GEN)) {
+      var live = document.createElement('div'); live.className = 'record live'; live.setAttribute('aria-live', 'polite');
+      var firstAt = null;
+      var cf = await streamGenerate({ patientId: patientId, requestId: requestId, transcript: S.transcript, addition: S.addition, visitDate: S.visitDate }, function (s) {
+        if (generation !== S.generation) return;
+        if (firstAt == null && s) firstAt = secSince(t0);
+        if (!live.parentNode && errBox.parentNode) errBox.parentNode.insertBefore(live, errBox);
+        live.textContent = s;
+        if (s) live.scrollIntoView({ block: 'end', behavior: 'smooth' });   // 流れてくる本文が画面の外に出ないように
+      });
+      if (generation !== S.generation) { clearInterval(tick); return; }
+      if (cf.ok || !cf.fallback) {
+        clearInterval(tick);
+        var sec = secSince(t0);
+        S.lastCall = { action: 'generate', sec: sec, tries: 1, via: 'CF', firstSec: firstAt };
+        sendDiag({ action: 'generate', sec: sec, attempts: [{ sec: sec }], ok: !!cf.ok, device: deviceName(), net: netType(), via: 'CF最初' + (firstAt == null ? '-' : firstAt) + '秒' });
+        if (cf.ok && HKstate.accepts(S, { generation: generation, patientId: patientId, requestId: requestId }, cf.result)) { S.result = cf.result; showResult(); return; }
+        if (live.parentNode) live.parentNode.removeChild(live);
+        errBox.textContent = (cf.error || '作成できませんでした') + '（' + sec + '秒）';
+        done(); return;
+      }
+      if (live.parentNode) live.parentNode.removeChild(live);
+      requestId = newId();   // GAS の作成は別の依頼として送る
+    }
     try {
       var result = await api({ action: 'generate', requestId: requestId, patientId: patientId, visitDate: S.visitDate, transcript: S.transcript, addition: S.addition });
       clearInterval(tick);
@@ -574,6 +657,7 @@
   function timingText(r) {
     var c = S.lastCall && S.lastCall.action === 'generate' ? S.lastCall : null, t = r.timing || {};
     if (!c) return '';
+    if (c.via === 'CF') return 'かかった時間 ' + c.sec + '秒（最初の文字 ' + (c.firstSec != null ? c.firstSec : '?') + '秒・うちAI ' + (t.aiSec != null ? t.aiSec : '?') + '秒・Cloudflare）';
     return 'かかった時間 ' + c.sec + '秒（処理 ' + (t.serverSec != null ? t.serverSec : '?') + '秒・うちAI ' + (t.aiSec != null ? t.aiSec : '?') + '秒'
       + (/^問い合わせ/.test(c.via || '') ? '・問い合わせで受け取り' : '') + '）';
   }
