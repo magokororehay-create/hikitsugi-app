@@ -65,17 +65,19 @@
   function busy(btn, label) { var old = btn.textContent; btn.disabled = true; btn.textContent = label; return function () { btn.disabled = false; btn.textContent = old; }; }
 
   // GAS の応答が JSON でない（Google 側の一時障害）ときや通信の失敗は、同じ requestId で最大3回まで送り直す。
-  // 1回の待ちの上限。GAS の処理は生成でも10秒前後なので、これを超えたら Google 側の応答の詰まりとみて送り直す
-  // （同じ requestId なので AI は二重に呼ばれず、控えの結果が返る）。
-  var WAIT_MS = { generate: 40000 };
+  // 1回の待ちの上限と回数。Google 側が応答の受け渡しで時々20秒以上詰まる（2026-11-27 実測。送り直すと2〜3秒で返る）。
+  // 読むだけの依頼（普段2〜3秒）は10秒で見切って送り直す。生成は送り直しても控えの結果が返るだけだが、
+  // 遅い回線で届きかけの応答を切ると永久に終わらない（2026-11-27 スマホで40秒打ち切り×4回＝3分超）ので90秒まで待つ。
+  var WAIT_MS = { generate: 90000, saveMemo: 30000, addPatient: 30000, login: 30000 };
+  var TRIES = { generate: 2 };
   async function api(req) {
     if (window.MOCK_READY) await window.MOCK_READY;
     req.token = S.token;
     var res = null, t0 = Date.now(), tries = 0;
-    for (var i = 0; i < 4; i++) {
+    for (var i = 0; i < (TRIES[req.action] || 4); i++) {
       tries++;
       var ctl = window.AbortController ? new AbortController() : null;
-      var timer = ctl ? setTimeout(function () { ctl.abort(); }, WAIT_MS[req.action] || 25000) : null;
+      var timer = ctl ? setTimeout(function () { ctl.abort(); }, WAIT_MS[req.action] || 10000) : null;
       try {
         if (window.MOCK_API) res = await window.MOCK_API(JSON.parse(JSON.stringify(req)));
         else res = await (await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(req), signal: ctl ? ctl.signal : undefined })).json();
@@ -198,11 +200,18 @@
 
   async function generate(btn, errBox) {
     if (S.transcript.trim().length < 20) { errBox.textContent = '文字起こしを貼ってください'; return; }
-    var done = busy(btn, '作成中…（20秒ほどかかります）'); errBox.textContent = '';
+    var done = busy(btn, '作成中…'), t0 = Date.now(); errBox.textContent = '';
+    var tick = setInterval(function () { btn.textContent = '作成中…（' + Math.round((Date.now() - t0) / 1000) + '秒）'; }, 1000);
     try {
       S.result = await api({ action: 'generate', requestId: newId(), patientId: S.cur.id, transcript: S.transcript, addition: S.addition });
+      clearInterval(tick);
       showResult();
-    } catch (e) { errBox.textContent = e.message; done(); }
+    } catch (e) {
+      clearInterval(tick);
+      var c = S.lastCall || {};
+      errBox.textContent = e.message + '（' + (c.sec || '?') + '秒・' + (c.tries || 1) + '回送信）';
+      done();
+    }
   }
 
   // ── 結果：コピーされるのは本文だけ。メモと「ふれていない課題」は画面に出すだけ ──
