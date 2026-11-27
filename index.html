@@ -82,15 +82,16 @@
   //  - 読む・保存する依頼：返らなければ数秒おきに同じ依頼（同じ requestId）を重ね、最初に返った答えを使う。
   //    保存は requestId の控えがあるので、重なっても書くのは1回。
   //  - 生成：本体を送ったら、5秒後から「できた？」（genResult・短い依頼）を2秒おきに聞く。本体が詰まっても結果を受け取れる。
+  // 重ねるまでの間は4秒（2026-11-27 実機：保存の1本目が詰まり、8秒後の2本目が5.3秒で返って計13.3秒。普段の応答は2〜5秒）。
   var HEDGE = {
     login: { gap: 0, sends: 2, each: 30000 },              // PIN の失敗回数が重ならないよう、重ねるのは失敗したときだけ
-    list: { gap: 5000, sends: 3, each: 25000 },
-    patient: { gap: 5000, sends: 3, each: 25000 },
+    list: { gap: 4000, sends: 3, each: 25000 },
+    patient: { gap: 4000, sends: 3, each: 25000 },
     logout: { gap: 0, sends: 1, each: 10000 },
-    saveMemo: { gap: 8000, sends: 3, each: 40000 },
-    addPatient: { gap: 8000, sends: 3, each: 40000 },
-    renamePatient: { gap: 8000, sends: 3, each: 40000 },
-    removePatient: { gap: 8000, sends: 3, each: 40000 }
+    saveMemo: { gap: 4000, sends: 3, each: 40000 },
+    addPatient: { gap: 4000, sends: 3, each: 40000 },
+    renamePatient: { gap: 4000, sends: 3, each: 40000 },
+    removePatient: { gap: 4000, sends: 3, each: 40000 }
   };
 
   function post(req, ms) {
@@ -259,18 +260,24 @@
     flushDiag();
   }
   // 送れなかった分は端末に残し、次に開いたときに送る。普段の操作は待たせない（結果を待たずに戻る）。
+  // 記録の送信も Google 側で詰まることがある（2026-11-27 実機で生成の記録が1件消えた）。
+  // 10秒で見切り、送れたと分かった分だけ端末から消す。同時に2つ走らせない。
+  var flushing = false;
   async function flushDiag() {
-    if (window.MOCK_API || !S.token) return;
-    var list = [];
-    try { list = JSON.parse(load('hk_diag') || '[]'); } catch (e) {}
-    if (!list.length) return;
-    store('hk_diag', null);
-    for (var i = 0; i < list.length; i++) {
-      try {
-        var r = await (await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'diag', token: S.token, diag: list[i] }) })).json();
-        if (!r.ok) break;
-      } catch (e) { store('hk_diag', JSON.stringify(list.slice(i))); return; }
-    }
+    if (window.MOCK_API || !S.token || flushing) return;
+    flushing = true;
+    try {
+      while (true) {
+        var list = [];
+        try { list = JSON.parse(load('hk_diag') || '[]'); } catch (e) {}
+        if (!list.length) return;
+        var r = (await post({ action: 'diag', token: S.token, diag: list[0] }, 10000).p).res;
+        if (!r) return;                                   // 送れなかった：端末に残して次に開いたときに送る
+        try { list = JSON.parse(load('hk_diag') || '[]'); } catch (e) { list = []; }
+        store('hk_diag', list.length > 1 ? JSON.stringify(list.slice(1)) : null);
+        if (!r.ok) return;
+      }
+    } finally { flushing = false; }
   }
 
   function setWho() {
