@@ -73,28 +73,66 @@
   async function api(req) {
     if (window.MOCK_READY) await window.MOCK_READY;
     req.token = S.token;
-    var res = null, t0 = Date.now(), tries = 0;
+    var res = null, t0 = Date.now(), tries = 0, attempts = [];
     for (var i = 0; i < (TRIES[req.action] || 4); i++) {
       tries++;
-      var ctl = window.AbortController ? new AbortController() : null;
-      var timer = ctl ? setTimeout(function () { ctl.abort(); }, WAIT_MS[req.action] || 10000) : null;
+      var ctl = window.AbortController ? new AbortController() : null, aborted = false, ta = Date.now();
+      var timer = ctl ? setTimeout(function () { aborted = true; ctl.abort(); }, WAIT_MS[req.action] || 10000) : null;
       try {
         if (window.MOCK_API) res = await window.MOCK_API(JSON.parse(JSON.stringify(req)));
         else res = await (await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(req), signal: ctl ? ctl.signal : undefined })).json();
+        attempts.push({ sec: secSince(ta) });
         break;
       } catch (e) {
         res = null;
+        attempts.push({ sec: secSince(ta), aborted: aborted, failed: !aborted });
         if (!req.requestId && req.action !== 'list' && req.action !== 'patient') break;
         await sleep(1000 * Math.pow(2, i));
       } finally { if (timer) clearTimeout(timer); }
     }
-    S.lastCall = { action: req.action, sec: Math.round((Date.now() - t0) / 100) / 10, tries: tries };
+    S.lastCall = { action: req.action, sec: secSince(t0), tries: tries };
+    if (req.action !== 'diag' && (req.action === 'generate' || S.lastCall.sec > 8 || !res)) {
+      sendDiag({ action: req.action, sec: S.lastCall.sec, attempts: attempts, ok: !!(res && res.ok), device: deviceName(), net: netType() });
+    }
     if (!res) throw new Error('通信できませんでした。電波の良い所でもう一度押してください');
     if (!res.ok) {
       if (res.authError && req.action !== 'login') { S.token = ''; store('hk_token', null); showLogin(res.error); }
       throw new Error(res.error || 'エラーが発生しました');
     }
     return res.data;
+  }
+
+  function secSince(t) { return Math.round((Date.now() - t) / 100) / 10; }
+
+  // ── 待ち時間の記録（遅いときの原因を見分けるため。利用者名・文字起こしは送らない）──
+  function deviceName() {
+    var u = navigator.userAgent || '';
+    var os = /iPhone|iPad/.test(u) ? 'iOS' : /Android/.test(u) ? 'Android' : 'PC';
+    var br = /Line\//.test(u) ? 'LINE' : /CriOS|Chrome\//.test(u) ? 'Chrome' : /FxiOS|Firefox/.test(u) ? 'Firefox' : /Safari/.test(u) ? 'Safari' : 'other';
+    var home = navigator.standalone || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+    return os + '/' + br + (home ? ' ホーム画面' : '');
+  }
+  function netType() { return navigator.connection && navigator.connection.effectiveType ? String(navigator.connection.effectiveType) : ''; }
+  function sendDiag(d) {
+    var list = [];
+    try { list = JSON.parse(load('hk_diag') || '[]'); } catch (e) {}
+    list.push(d);
+    store('hk_diag', JSON.stringify(list.slice(-5)));
+    flushDiag();
+  }
+  // 送れなかった分は端末に残し、次に開いたときに送る。普段の操作は待たせない（結果を待たずに戻る）。
+  async function flushDiag() {
+    if (window.MOCK_API || !S.token) return;
+    var list = [];
+    try { list = JSON.parse(load('hk_diag') || '[]'); } catch (e) {}
+    if (!list.length) return;
+    store('hk_diag', null);
+    for (var i = 0; i < list.length; i++) {
+      try {
+        var r = await (await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'diag', token: S.token, diag: list[i] }) })).json();
+        if (!r.ok) break;
+      } catch (e) { store('hk_diag', JSON.stringify(list.slice(i))); return; }
+    }
   }
 
   function setWho() {
@@ -322,7 +360,7 @@
     setWho();
     if (!S.token) { showLogin(); return; }
     $('main').innerHTML = '<div class="card"><div class="sub">読み込み中…</div></div>';
-    if (await refreshList()) showList();
+    if (await refreshList()) { showList(); flushDiag(); }
   })();
 })();
 </script>
