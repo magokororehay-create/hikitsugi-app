@@ -64,35 +64,118 @@
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   function busy(btn, label) { var old = btn.textContent; btn.disabled = true; btn.textContent = label; return function () { btn.disabled = false; btn.textContent = old; }; }
 
-  // GAS の応答が JSON でない（Google 側の一時障害）ときや通信の失敗は、同じ requestId で最大3回まで送り直す。
-  // 1回の待ちの上限と回数。Google 側が応答の受け渡しで時々20秒以上詰まる（2026-11-27 実測。送り直すと2〜3秒で返る）。
-  // 読むだけの依頼（普段2〜3秒）は10秒で見切って送り直す。生成は送り直しても控えの結果が返るだけだが、
-  // 遅い回線で届きかけの応答を切ると永久に終わらない（2026-11-27 スマホで40秒打ち切り×4回＝3分超）ので90秒まで待つ。
-  var WAIT_MS = { generate: 90000, saveMemo: 30000, addPatient: 30000, login: 30000 };
-  var TRIES = { generate: 2 };
+  // Google 側は、GAS の処理が数秒で終わっていても応答の受け渡しで時々詰まり、その1本はいつまでも返らない
+  // （2026-11-27 実測：iPhone で処理4.6秒なのに90秒届かず、送り直すと7秒。PC でも読むだけの依頼が25秒詰まった）。
+  // 1本を長く待つのではなく、詰まった本数を見切って新しい依頼を重ねる。
+  //  - 読む・保存する依頼：返らなければ数秒おきに同じ依頼（同じ requestId）を重ね、最初に返った答えを使う。
+  //    保存は requestId の控えがあるので、重なっても書くのは1回。
+  //  - 生成：本体を送ったら、5秒後から「できた？」（genResult・短い依頼）を2秒おきに聞く。本体が詰まっても結果を受け取れる。
+  var HEDGE = {
+    login: { gap: 0, sends: 2, each: 30000 },              // PIN の失敗回数が重ならないよう、重ねるのは失敗したときだけ
+    list: { gap: 5000, sends: 3, each: 25000 },
+    patient: { gap: 5000, sends: 3, each: 25000 },
+    logout: { gap: 0, sends: 1, each: 10000 },
+    saveMemo: { gap: 8000, sends: 3, each: 40000 },
+    addPatient: { gap: 8000, sends: 3, each: 40000 }
+  };
+
+  function post(req, ms) {
+    var ctl = window.AbortController ? new AbortController() : null, aborted = false, t = Date.now();
+    var timer = ctl ? setTimeout(function () { aborted = true; ctl.abort(); }, ms) : null;
+    var done = false;
+    var p = (window.MOCK_API ? window.MOCK_API(JSON.parse(JSON.stringify(req)))
+      : fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(req), signal: ctl ? ctl.signal : undefined })
+          .then(function (r) { return r.json(); }))
+      .then(function (res) { done = true; if (timer) clearTimeout(timer); return { res: res, sec: secSince(t) }; },
+            function () { done = true; if (timer) clearTimeout(timer); return { res: null, sec: secSince(t), aborted: aborted, failed: !aborted }; });
+    // 打ち切ったとき、まだ返っていなければ「何秒で見切ったか」を記録に残す
+    return { p: p, stop: function (list) { if (!done && list) list.push({ sec: secSince(t), aborted: true }); if (ctl) ctl.abort(); } };
+  }
+
+  // 同じ依頼を時間差で重ねて送り、最初に返った答えを使う。
+  function hedged(req, plan) {
+    return new Promise(function (resolve) {
+      var sent = 0, pending = 0, finished = false, stops = [], timers = [], attempts = [];
+      function finish(res) {
+        if (finished) return;
+        finished = true;
+        timers.forEach(clearTimeout); stops.forEach(function (f) { f(attempts); });
+        resolve({ res: res, attempts: attempts, via: '' });
+      }
+      function send() {
+        if (finished || sent >= plan.sends) return;
+        sent++; pending++;
+        var a = post(req, plan.each);
+        stops.push(a.stop);
+        if (plan.gap) timers.push(setTimeout(send, plan.gap));
+        a.p.then(function (r) {
+          pending--;
+          if (finished) return;
+          attempts.push(r);
+          if (r.res) return finish(r.res);
+          if (sent < plan.sends) timers.push(setTimeout(send, 800));
+          else if (!pending) finish(null);
+        });
+      }
+      send();
+    });
+  }
+
+  // 生成：本体の応答か「できた？」の答えの早い方。本体を送れなかった（届いていない）と分かれば1回だけ送り直す。
+  function generateCall(req) {
+    return new Promise(function (resolve) {
+      var t0 = Date.now(), finished = false, stops = [], timer = null, attempts = [], genPending = 0, resent = false, asks = 0;
+      function finish(res, via) {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer); stops.forEach(function (f) { f(); }); genStops.forEach(function (f) { f(attempts); });
+        resolve({ res: res, attempts: attempts, via: via });
+      }
+      var genStops = [];
+      function sendGen() {
+        genPending++;
+        var a = post(req, 120000);
+        genStops.push(a.stop);
+        a.p.then(function (r) {
+          genPending--;
+          if (finished) return;
+          attempts.push(r);
+          if (r.res) return finish(r.res, '本体');
+          if (!resent) { resent = true; sendGen(); }
+        });
+      }
+      async function ask() {
+        if (finished) return;
+        if (Date.now() - t0 > 150000) return finish(null, '問い合わせ' + asks + '回');
+        asks++;
+        var a = post({ action: 'genResult', token: req.token, requestId: req.requestId }, 8000);
+        stops.push(a.stop);
+        var r = await a.p;
+        if (finished) return;
+        var d = r.res && r.res.ok ? r.res.data : null;
+        if (r.res && !r.res.ok) return finish(r.res, '問い合わせ' + asks + '回');       // ログイン切れなど
+        if (d && d.state === 'done') return finish({ ok: true, data: d.result }, '問い合わせ' + asks + '回');
+        if (d && d.state === 'error') return finish({ ok: false, error: d.error }, '問い合わせ' + asks + '回');
+        if (d && d.state === 'none' && Date.now() - t0 > 12000) {
+          if (!resent) { resent = true; sendGen(); }                                   // 本体がまだ届いていない
+          else if (!genPending) return finish(null, '問い合わせ' + asks + '回');
+        }
+        timer = setTimeout(ask, 2000);
+      }
+      sendGen();
+      timer = setTimeout(ask, 5000);
+    });
+  }
+
   async function api(req) {
     if (window.MOCK_READY) await window.MOCK_READY;
     req.token = S.token;
-    var res = null, t0 = Date.now(), tries = 0, attempts = [];
-    for (var i = 0; i < (TRIES[req.action] || 4); i++) {
-      tries++;
-      var ctl = window.AbortController ? new AbortController() : null, aborted = false, ta = Date.now();
-      var timer = ctl ? setTimeout(function () { aborted = true; ctl.abort(); }, WAIT_MS[req.action] || 10000) : null;
-      try {
-        if (window.MOCK_API) res = await window.MOCK_API(JSON.parse(JSON.stringify(req)));
-        else res = await (await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(req), signal: ctl ? ctl.signal : undefined })).json();
-        attempts.push({ sec: secSince(ta) });
-        break;
-      } catch (e) {
-        res = null;
-        attempts.push({ sec: secSince(ta), aborted: aborted, failed: !aborted });
-        if (!req.requestId && req.action !== 'list' && req.action !== 'patient') break;
-        await sleep(1000 * Math.pow(2, i));
-      } finally { if (timer) clearTimeout(timer); }
-    }
-    S.lastCall = { action: req.action, sec: secSince(t0), tries: tries };
-    if (req.action !== 'diag' && (req.action === 'generate' || S.lastCall.sec > 8 || !res)) {
-      sendDiag({ action: req.action, sec: S.lastCall.sec, attempts: attempts, ok: !!(res && res.ok), device: deviceName(), net: netType() });
+    var t0 = Date.now();
+    var out = req.action === 'generate' ? await generateCall(req) : await hedged(req, HEDGE[req.action] || HEDGE.list);
+    var res = out.res, attempts = out.attempts;
+    S.lastCall = { action: req.action, sec: secSince(t0), tries: attempts.length || 1, via: out.via };
+    if (req.action === 'generate' || S.lastCall.sec > 8 || !res) {
+      sendDiag({ action: req.action, sec: S.lastCall.sec, attempts: attempts, ok: !!(res && res.ok), device: deviceName(), net: netType(), via: out.via });
     }
     if (!res) throw new Error('通信できませんでした。電波の良い所でもう一度押してください');
     if (!res.ok) {
@@ -299,7 +382,7 @@
     var c = S.lastCall && S.lastCall.action === 'generate' ? S.lastCall : null, t = r.timing || {};
     if (!c) return '';
     return 'かかった時間 ' + c.sec + '秒（処理 ' + (t.serverSec != null ? t.serverSec : '?') + '秒・うちAI ' + (t.aiSec != null ? t.aiSec : '?') + '秒'
-      + (c.tries > 1 ? '・送り直し ' + (c.tries - 1) + '回' : '') + '）';
+      + (/^問い合わせ/.test(c.via || '') ? '・問い合わせで受け取り' : '') + '）';
   }
 
   async function copyText(t) {
