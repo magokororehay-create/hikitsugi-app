@@ -19,13 +19,41 @@
       var n = norm(p.name);
       return n.length >= 2 && head.indexOf(n) >= 0;
     });
-    if (!hits.length) return null;
-    // 長い名前を優先（「架空一」と「架空一郎」が両方いれば長い方）。同じ長さで2人以上なら決めない。
-    hits.sort(function (a, b) { return norm(b.name).length - norm(a.name).length; });
-    if (hits.length > 1 && norm(hits[0].name).length === norm(hits[1].name).length) return null;
+    if (hits.length !== 1) return null;
     return { id: hits[0].id, name: hits[0].name };
   }
 
+  // 入力と応答の所有者を決める画面共通の判定。元の状態は変更しない。
+  var state = {
+    open: function (s, id) {
+      var clear = !!s.owner && s.owner !== id;
+      return { owner: id, transcript: clear ? '' : s.transcript, addition: clear ? '' : s.addition,
+        result: clear ? null : s.result, generation: s.generation + 1 };
+    },
+    list: function (s) {
+      return { owner: null, transcript: s.owner ? '' : s.transcript, addition: '', result: null,
+        generation: s.generation + 1 };
+    },
+    accepts: function (s, request, result) {
+      return !!(s.cur && result && s.generation === request.generation && s.cur.id === request.patientId &&
+        result.patientId === request.patientId && result.requestId === request.requestId);
+    },
+    conflict: function (draft, current) {
+      return { draft: draft, current: current.memo || '', baseVersion: current.version };
+    },
+    diagnostics: function (d) {
+      return { action: d.action, sec: d.sec, ok: !!d.ok, device: d.device, net: d.net, via: d.via,
+        attempts: (d.attempts || []).map(function (a) { return { sec: a.sec, aborted: !!a.aborted, failed: !!a.failed }; }) };
+    },
+    recoverSave: async function (check, retry) {
+      var status = await check();
+      if (!status || !status.ok) return status && status.authError ? status : null;
+      if (status.data.state === 'done') return { ok: true, data: status.data };
+      return await retry();
+    }
+  };
+
   root.matchPatient = matchPatient;
   root.normPatientName = norm;
+  root.HKstate = state;
 })(typeof window !== 'undefined' ? window : globalThis);
