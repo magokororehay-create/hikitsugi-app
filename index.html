@@ -43,6 +43,7 @@
   body { margin:0; font-family:var(--font-body); font-size:var(--text-body); line-height:1.6; background:var(--bg); color:var(--ink); }
   /* ヘッダー：ONE の帯（P9）。固定しない（スマホの縦の幅を食わない） */
   header { display:flex; align-items:center; gap:var(--space-sm); padding:12px var(--space-md); background:var(--grad-brand); color:var(--on-brand); }
+  header .hin { display:flex; align-items:center; gap:var(--space-sm); flex:1; min-width:0; }
   header h1 { font-size:var(--text-title); font-weight:700; line-height:1.3; margin:0; flex:1; white-space:nowrap; }
   header #who { font-size:.875rem; color:var(--on-brand); }
   header #logout { min-height:44px; min-width:44px; padding:6px 12px; font-size:.875rem; font-weight:600; color:var(--on-brand); background:var(--on-brand-fill); border:1px solid var(--on-brand-line); border-radius:var(--radius-s); }
@@ -143,12 +144,43 @@
   .blocking { position:fixed; inset:0; z-index:10; background:var(--scrim); display:flex; align-items:center; justify-content:center; padding:16px; }
   .blocking .card { width:100%; max-width:480px; }
   @media (prefers-reduced-motion: reduce) { .genhead::before { animation:none; } details.fold > summary::after { transition:none; } }
+  /* iPad・PC（幅740px〜）：左右2列に並べる（2026-11-29）。スマホ（〜739px）は .cols/.col がただの入れ物で、見た目は変わらない。
+     main の幅は画面ごとに決める：wide＝2列の画面（一覧・利用者・結果）／無印＝1列の画面（720px）／slim＝ログイン・完了（520px）。
+     2列のときも並び順はスマホと同じ（左の列→右の列の順に読む）。 */
+  @media (min-width: 740px) {
+    /* 帯の中身も本文と同じ 1180px の内側にそろえる（Muse I2：PC で帯と本文の左端がずれない） */
+    header { padding:14px 0; }
+    header .hin { max-width:1180px; margin:0 auto; padding:0 var(--space-lg); }
+    main { max-width:720px; padding:var(--space-lg) var(--space-lg) 64px; }
+    main.wide { max-width:1180px; }
+    main.slim { max-width:520px; }
+    .cols { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); column-gap:var(--space-lg); align-items:start; }
+    .col.stick { position:sticky; top:var(--space-md); }
+    /* 一覧と結果：左は上から詰めて並べ、右の箱は3行ぶち抜き（最後の行が 1fr なので、右が長くても左に隙間が出ない）。
+       DOM の順はスマホと同じ。一覧＝使い方・貼る欄・指示文の入口｜利用者の一覧（Muse I4）、
+       結果＝本文・確認事項・かかった時間｜次回メモ＋保存ボタン（Muse I1） */
+    .cols.flow { grid-template-rows:auto auto 1fr; }
+    .flow > .fl1 { grid-column:1; grid-row:1; }
+    .flow > .fl2 { grid-column:1; grid-row:2; }
+    .flow > .fl3 { grid-column:1; grid-row:3; }
+    .flow > .fr { grid-column:2; grid-row:1 / span 3; }
+    .cols.prompt { display:block; }
+    #paste { min-height:200px; }
+    #tx { min-height:30vh; }   /* iPad 横（高さ820px）でも「看護記録Ⅱを作る」が最初の画面に入る高さ */
+  }
+  /* iPad 横・PC（1024px〜）：利用者・結果の画面は左（文字起こし・本文）を広く。iPad 縦では右が狭くなりボタンが折り返すので左右同じ幅のまま */
+  @media (min-width: 1024px) {
+    .cols.lead { grid-template-columns:minmax(0,3fr) minmax(0,2fr); }
+    /* 指示文：これまでの指示文がある人だけ、左＝編集／右＝これまでの指示文（Muse I3）。縦は1列 720px のまま */
+    main.wide-l { max-width:1180px; }
+    .cols.prompt { display:grid; grid-template-columns:minmax(0,3fr) minmax(0,2fr); }
+  }
 </style>
 </head>
 <body>
 <script>if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') document.write('<script src="mock.js"><\/script>');</script>
 <script src="match.js"></script>
-<header><h1>看護記録Ⅱ作成</h1><span id="who"></span><button class="hidden" id="logout">ログアウト</button></header>
+<header><div class="hin"><h1>看護記録Ⅱ作成</h1><span id="who"></span><button class="hidden" id="logout">ログアウト</button></div></header>
 <main id="main" aria-live="polite"></main>
 <script>
 (function () {
@@ -383,7 +415,9 @@
     return '<div class="bar"><button class="back" id="back">‹ ' + esc(back) + '</button></div>'
       + '<h2 class="stitle">' + esc(title) + (small ? '<small>' + esc(small) + '</small>' : '') + '</h2>';
   }
-  function notice(msg) { return msg ? '<div class="notice" role="status">' + esc(msg) + '</div>' : ''; }
+  // 画面を差し替える。kind は iPad・PC での幅（'wide'＝2列の画面／''＝1列 720px／'slim'＝520px）。スマホでは効かない。
+  function view(kind, html) { $('main').className = kind || ''; $('main').innerHTML = html; }
+  function notice(msg) { return msg ?'<div class="notice" role="status">' + esc(msg) + '</div>' : ''; }
   function dateJa(ymd) {
     var m = String(ymd || '').match(/^(\d{4})-(\d{2})-(\d{2})/); if (!m) return '';
     var d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
@@ -398,11 +432,11 @@
   // ── ログイン（初回だけ。その端末では最後に使ってから1年間PIN不要）──
   function showLogin(msg) {
     setWho();
-    $('main').innerHTML = '<div class="card"><div class="head">はじめてのログイン</div>'
+    view('slim', '<div class="card"><div class="head">はじめてのログイン</div>'
       + '<label class="lbl" for="name">名字</label><input type="text" id="name" autocomplete="username">'
       + '<label class="lbl" for="pin">PIN（4桁）</label><input type="password" id="pin" inputmode="numeric" maxlength="4" autocomplete="current-password">'
       + '<button class="primary big" id="go" style="margin-top:var(--space-md)">ログイン</button><div class="err" id="lerr">' + esc(msg || '') + '</div>'
-      + '<div class="sub" style="text-align:center">この端末では1年間PINは不要です（開くたびに1年延びます）</div></div>';
+      + '<div class="sub" style="text-align:center">この端末では1年間PINは不要です（開くたびに1年延びます）</div></div>');
     $('go').onclick = async function () {
       var name = $('name').value.replace(/\s+/g, ''), pin = $('pin').value.trim();
       if (!name) { $('lerr').textContent = '名字を入れてください'; return; }
@@ -430,14 +464,16 @@
       return '<button data-id="' + esc(p.id) + '"><span><span class="pn">' + esc(p.name) + ' さん</span>' + (p.note ? '<span class="pnote">' + esc(p.note) + '</span>' : '') + '</span>'
         + '<span class="pside">' + esc(p.id) + '<br>' + (p.memoAt ? '前回 ' + md(p.memoAt) : 'はじめて') + '</span></button>';
     }).join('');
-    $('main').innerHTML = notice(msg)
-      + '<details class="card fold help"' + (none ? ' open' : '') + '><summary>使い方（3ステップ）</summary><ol>'
+    // iPad・PC：左＝使い方・文字起こし・指示文の入口（人数で位置が変わらない）／右＝利用者の一覧
+    view('wide', notice(msg)
+      + '<div class="cols flow">'
+      + '<details class="card fold help fl1"' + (none ? ' open' : '') + '><summary>使い方（3ステップ）</summary><ol>'
       + '<li>ボイスメモの文字起こしを下に貼る（冒頭で利用者の名前を言うと、候補が出ます）</li>'
       + '<li>利用者の画面で「看護記録Ⅱを作る」を押す</li>'
       + '<li>「本文をコピーしてメモを保存」を押し、iBow の看護記録Ⅱに貼る</li></ol></details>'
-      + '<div class="card"><div class="head"><span class="num">1</span><label for="paste">文字起こしを貼る</label></div>'
+      + '<div class="card fl2"><div class="head"><span class="num">1</span><label for="paste">文字起こしを貼る</label></div>'
       + '<textarea id="paste" rows="4" placeholder="ボイスメモの文字起こしを貼り付け"></textarea><div id="pick"></div></div>'
-      + '<div class="card"><div class="head"><span class="num">2</span>利用者を選ぶ</div>'
+      + '<div class="card fr"><div class="head"><span class="num">2</span>利用者を選ぶ</div>'
       + '<div class="plist">' + (rows || '<div class="sub">まだ利用者がいません。下の「＋ 利用者を追加」から登録してください。</div>') + '</div>'
       + '<div class="foot"><div class="btns"><button id="addOpen">＋ 利用者を追加</button>' + (none ? '' : '<button id="manage">名前を直す・外す</button>') + '</div>'
       + '<div id="addForm"' + (none ? '' : ' class="hidden"') + '>'
@@ -445,7 +481,8 @@
       + '<label class="lbl" for="newNote">区別用メモ（同じ名前の人がいるとき）</label><input type="text" id="newNote" maxlength="40" placeholder="例：担当エリア">'
       + '<button class="primary big" id="add" style="margin-top:var(--space-md)">この利用者を登録</button>'
       + '<div class="sub">打ち間違えても、あとから「名前を直す」で直せます。</div><div class="err" id="aerr"></div></div></div></div>'
-      + '<button class="setrow" id="promptBtn">AIへの指示文（記録の書き方）<span class="sr">今：' + esc(S.promptLabel || '…') + '</span></button>';
+      + '<button class="setrow fl3" id="promptBtn">AIへの指示文（記録の書き方）<span class="sr">今：' + esc(S.promptLabel || '…') + '</span></button>'
+      + '</div>');
     $('paste').value = S.transcript;
     var onPaste = function () { S.transcript = $('paste').value; renderPick(); };
     $('paste').addEventListener('input', onPaste);
@@ -466,7 +503,7 @@
   // ── AI への指示文（自分専用）：職種のひな形から始めて、自分用に直す。版で残り、前の版に戻せる ──
   // 直せるのは「記録の書き方」だけ。経過メモの作り方と出力の形は全員共通（サーバーの HIKITSUGI_RULES）で、ここには出さない。
   async function showPrompt(msg) {
-    $('main').innerHTML = '<div class="card"><div class="sub">読み込み中…</div></div>';
+    view('', '<div class="card"><div class="sub">読み込み中…</div></div>');
     var info;
     try { info = await api({ action: 'prompt' }); } catch (e) { if (S.token) showList('指示文を読み込めませんでした：' + e.message); return; }
     // 自分用がまだ無い人には、今使われている PT 用のひな形を見せておく（職種は未選択のまま。保存の前に選んでもらう）
@@ -476,7 +513,9 @@
       return '<div class="hist"><div class="hrow"><span>版' + h.version + '・' + md(h.at) + '（' + esc(h.role) + '・' + esc({ '手直し': '直した', 'ひな形': 'ひな形から', '戻す': '前に戻した' }[h.reason] || h.reason) + '）</span>'
         + (i === 0 ? '<span class="badge" style="flex:none;min-width:0">今の指示文</span>' : '<button type="button" style="flex:none" data-v="' + i + '">この版を入れる</button>') + '</div></div>';
     }).join('');
-    $('main').innerHTML = bar('利用者一覧', 'AIへの指示文（記録の書き方）') + notice(msg)
+    // iPad 横・PC：これまでの指示文がある人だけ 左＝編集／右＝これまでの指示文（縦・スマホは1列のまま）
+    view(hist ? 'wide-l' : '', bar('利用者一覧', 'AIへの指示文（記録の書き方）') + notice(msg)
+      + (hist ? '<div class="cols prompt"><div class="col">' : '')
       + '<div class="card"><div class="sub" style="margin:0">記録の書き方を自分用に直せます。他の人の記録には影響しません。</div>'
       + (cur ? '<div class="sub">今使っている指示文：' + esc(info.label) + '（' + md(cur.at) + ' 保存）</div>'
              : '<div class="warnbox" style="margin-top:8px">まだ自分用の指示文がありません。今は PT 用のひな形で作っています。下で職種を選んで保存してください。</div>')
@@ -485,7 +524,7 @@
       + '<textarea id="pt" rows="16"></textarea><div class="count" id="ptLen"></div>'
       + '<div class="hint">【S】【O】【A】【P】の見出しと、1行目に日付を書く決まりは消さないでください。</div>'
       + '<button class="primary big" id="savePt" style="margin-top:var(--space-md)">この指示文を保存</button><div class="err" id="perr"></div></div>'
-      + (hist ? '<div class="card"><div class="head">これまでの指示文</div><div class="sub" style="margin:0 0 6px">「この版を入れる」→「この指示文を保存」で前の版に戻ります。</div>' + hist + '</div>' : '');
+      + (hist ? '</div><div class="col"><div class="card"><div class="head">これまでの指示文</div><div class="sub" style="margin:0 0 6px">「この版を入れる」→「この指示文を保存」で前の版に戻ります。</div>' + hist + '</div></div></div>' : ''));
     var len = function () { $('ptLen').textContent = $('pt').value.trim().length + '字（8000字まで）'; };
     var setText = function (t) { $('pt').value = t; len(); };
     setText(loaded);
@@ -530,9 +569,9 @@
         + '<div class="mact"><button class="ren">名前を直す</button><button class="rm warnb">一覧から外す</button></div>'
         + '<div class="err"></div></div>';
     }).join('');
-    $('main').innerHTML = bar('利用者一覧', '名前を直す・一覧から外す') + notice(msg)
+    view('', bar('利用者一覧', '名前を直す・一覧から外す') + notice(msg)
       + '<div class="card"><div class="sub" style="margin:0">外すときは2回押します。外しても申し送りメモはシートに残ります。</div>'
-      + (rows || '<div class="sub">利用者がいません。</div>') + '</div>';
+      + (rows || '<div class="sub">利用者がいません。</div>') + '</div>');
     $('back').onclick = function () { showList(); };
     Array.prototype.forEach.call(document.querySelectorAll('.mrow'), function (r) {
       var id = r.getAttribute('data-id'), q = function (c) { return r.querySelector(c); }, armed = false;
@@ -568,7 +607,7 @@
     Object.assign(S, HKstate.open(S, id));
     var generation = S.generation;
     fetchTicket(id);   // 作成の許可証は、利用者の読み込みと並べて裏でもらっておく（作るときに待たない）
-    $('main').innerHTML = '<div class="card"><div class="sub">読み込み中…</div></div>';
+    view('', '<div class="card"><div class="sub">読み込み中…</div></div>');
     try { var patient = await api({ action: 'patient', patientId: id }); if (generation !== S.generation || patient.id !== id) return; S.cur = patient; }
     catch (e) { if (generation === S.generation && S.token) showList('読み込めませんでした：' + e.message); return; }
     showPatient();
@@ -588,7 +627,9 @@
     function localDate(offset) { var d = new Date(); d.setDate(d.getDate() + offset); return d.getFullYear() + '-' + ('0' + (d.getMonth()+1)).slice(-2) + '-' + ('0'+d.getDate()).slice(-2); }
     var today = localDate(0), yesterday = localDate(-1);
     S.visitDate = S.visitDate || today;
-    $('main').innerHTML = bar('利用者一覧', p.name + ' さん', (p.note ? p.note + '・' : '') + p.id) + notice(msg)
+    // iPad・PC：左＝訪問日と文字起こし（広め）／右＝前回までの申し送りメモ（文字起こしが長くても見えるよう上に留める）
+    view('wide', bar('利用者一覧', p.name + ' さん', (p.note ? p.note + '・' : '') + p.id) + notice(msg)
+      + '<div class="cols lead"><div class="col">'
       + '<div class="card"><div class="lbl first">訪問日</div>'
       + '<div class="seg" role="group" aria-label="訪問日"><button type="button" id="yesterday">昨日 ' + md(yesterday) + '</button><button type="button" id="today">今日 ' + md(today) + '</button></div>'
       + '<div class="dateok" id="dateOk" role="status"></div>'
@@ -596,7 +637,7 @@
       + '<label class="lbl" for="tx">文字起こし</label><textarea id="tx" rows="7" placeholder="ボイスメモの文字起こしを貼り付け"></textarea>'
       + '<button class="primary big" id="gen" style="margin-top:var(--space-md)">看護記録Ⅱを作る</button>'
       + '<div class="sub">' + (S.promptLabel ? '使う指示文：' + esc(S.promptLabel) + '。' : '') + '作っただけでは保存されません。</div><div class="err" id="gerr"></div></div>'
-      + memoCard(p);
+      + '</div><div class="col stick">' + memoCard(p) + '</div></div>');
     function showDate() {
       $('visitDate').value = S.visitDate;
       $('yesterday').classList.toggle('on', S.visitDate === yesterday); $('yesterday').setAttribute('aria-pressed', S.visitDate === yesterday);
@@ -730,10 +771,13 @@
       + '<label class="lbl first" for="add">言い忘れた内容</label><textarea id="add" rows="3" placeholder="例：お通じは昨日あり。仙骨部の発赤なし。（キーボードのマイクで話して入力できます）"></textarea>'
       + '<button id="regen" class="big" style="margin-top:var(--space-sm)">足して作り直す</button><div class="err" id="rerr"></div></details>';
     var timing = timingText(r);
-    $('main').innerHTML = bar('文字起こしに戻る', p.name + ' さん')
+    // iPad・PC：左＝本文・確認事項・かかった時間（本文の真下で見比べる）／右＝次回のメモと保存ボタンだけ（最初の画面に入る）
+    view('wide', bar('文字起こしに戻る', p.name + ' さん')
       + (r.logWarning ? '<div class="warnbox" style="margin-bottom:var(--space-md)">生成ログを保存できませんでした。管理者へ連絡してください。</div>' : '')
-      + '<div class="card"><div class="head"><span class="num">1</span>看護記録Ⅱの本文</div><div class="sub" style="margin:-4px 0 var(--space-sm)">iBow に貼るのはこれだけです</div>'
+      + '<div class="cols lead flow">'
+      + '<div class="card fl1"><div class="head"><span class="num">1</span>看護記録Ⅱの本文</div><div class="sub" style="margin:-4px 0 var(--space-sm)">iBow に貼るのはこれだけです</div>'
       + '<div class="record" id="rec">' + esc(r.record) + '</div></div>'
+      + '<div class="fr">'
       + '<div class="card"><div class="head"><span class="num">2</span><label for="newMemo">次回に使う申し送りメモ</label></div><div class="sub" style="margin:-4px 0 var(--space-sm)">保存されるのはこのメモです（直せます）</div>'
       + '<textarea id="newMemo" rows="8"></textarea><div class="count" id="memoLen"></div>'
       + '<details class="fold"><summary>前回までの申し送りメモ' + (r.usedMemoAt ? '（' + md(r.usedMemoAt) + ' 保存）' : '') + '</summary>'
@@ -741,15 +785,17 @@
       + '<div class="stack" style="margin-bottom:var(--space-md)"><button class="primary big" id="confirm">本文をコピーしてメモを保存</button>'
       + '<button class="big" id="copyOnly">本文をコピーだけする（メモは保存しない）</button>'
       + '<div class="err" id="cerr"></div><div id="conflict"></div></div>'
+      + '</div>'
       + (hasUntouched
-        ? '<div class="card warnc"><div class="head"><span class="num">!</span>今日出てこなかった確認事項</div><ul>' + r.untouched.map(function (x) { return '<li>・' + esc(x) + '</li>'; }).join('') + '</ul>'
+        ? '<div class="card warnc fl2"><div class="head"><span class="num">!</span>今日出てこなかった確認事項</div><ul>' + r.untouched.map(function (x) { return '<li>・' + esc(x) + '</li>'; }).join('') + '</ul>'
           + '<div class="sub">原文と照らして確かめてください。言い忘れなら下で足せます。</div>' + redo + '</div>'
-        : '<div class="card fold">' + redo + '</div>')
-      + '<details class="card fold"><summary>うまくいかないとき（かかった時間）</summary>'
+        : '<div class="card fold fl2">' + redo + '</div>')
+      + '<details class="card fold fl3"><summary>うまくいかないとき（かかった時間）</summary>'
       + (timing ? '<div class="sub" style="margin:0">' + esc(timing) + '</div>' : '')
       + '<div class="sub">使った申し送りメモ：' + (r.usedMemoAt ? md(r.usedMemoAt) + ' 保存の分' : 'なし（初回）') + '。'
       + (hasUntouched ? '' : r.usedMemoAt ? '前回の継続課題は、今日の話にすべて出ていました。' : '') + '</div>'
-      + '<div class="sub">本文がおかしいときは「文字起こしに戻る」で文字起こしを直して、もう一度作ってください。</div></details>';
+      + '<div class="sub">本文がおかしいときは「文字起こしに戻る」で文字起こしを直して、もう一度作ってください。</div></details>'
+      + '</div>');
     $('newMemo').value = r.memo;
     var len = function () { var n = $('newMemo').value.trim().length; $('memoLen').textContent = n + '字（目安400字・600字まで）' + (n > 600 ? '　長すぎて保存できません。経過を短くしてください' : ''); $('memoLen').style.color = n > 600 ? 'var(--alert)' : ''; };
     $('newMemo').addEventListener('input', len); len();
@@ -801,20 +847,20 @@
 
   function showDone(msg) {
     S.transcript = ''; S.addition = ''; S.result = null;   // 文字起こしは画面からも消す
-    $('main').innerHTML = '<div class="card done"><div class="mark"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4.5 12.5l5 5L19.5 7" stroke="var(--teal-deep)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>'
+    view('slim', '<div class="card done"><div class="mark"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4.5 12.5l5 5L19.5 7" stroke="var(--teal-deep)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>'
       + '<div class="title" role="status">' + esc(msg).replace(/。(?=.)/, '。<br>') + '</div>'
       + '<div class="sub">iBow で利用者を開き、看護記録Ⅱに貼って内容を確認してから提出してください。</div>'
-      + '<button class="primary big" id="toList">利用者一覧へ戻る</button></div>';
+      + '<button class="primary big" id="toList">利用者一覧へ戻る</button></div>');
     $('toList').onclick = async function () { await refreshList(); if (S.token) showList(); };
   }
 
   // ── メモの手直しと前の版 ──
   function showEditMemo() {
     var p = S.cur, baseVersion = p.version;
-    $('main').innerHTML = bar(p.name + ' さんの画面へ', '申し送りメモを直す')
+    view('', bar(p.name + ' さんの画面へ', '申し送りメモを直す')
       + '<div class="card"><div class="sub" style="margin:0">AI の書き間違いや、伝えておきたいことを書けます。次に記録を作るときから使われます。</div>'
       + '<label class="lbl" for="m">自分のメモ案</label><textarea id="m" rows="12"></textarea><div class="count" id="ml"></div>'
-      + '<button class="primary big" id="save" style="margin-top:var(--space-md)">このメモを保存</button><div class="err" id="merr"></div><div id="editConflict"></div></div>';
+      + '<button class="primary big" id="save" style="margin-top:var(--space-md)">このメモを保存</button><div class="err" id="merr"></div><div id="editConflict"></div></div>');
     $('m').value = p.memo || '【経過】\n・\n【継続課題】\n・';
     var len = function () { $('ml').textContent = $('m').value.trim().length + '字（目安400字・600字まで）'; };
     $('m').addEventListener('input', len); len();
@@ -843,8 +889,8 @@
         + (i === 0 ? '<span class="badge" style="flex:none;min-width:0">今のメモ</span>' : '<button style="flex:none" data-i="' + i + '">このメモに戻す</button>') + '</div>'
         + '<details class="fold"><summary>中身を見る</summary><div class="memo">' + esc(h.memo) + '</div></details></div>';
     }).join('');
-    $('main').innerHTML = bar(p.name + ' さんの画面へ', 'これまでの申し送りメモ')
-      + '<div class="card"><div class="sub" style="margin:0 0 6px">新しい順です。「中身を見る」で確かめてから戻してください。</div>' + rows + '<div class="err" id="herr"></div></div>';
+    view('', bar(p.name + ' さんの画面へ', 'これまでの申し送りメモ')
+      + '<div class="card"><div class="sub" style="margin:0 0 6px">新しい順です。「中身を見る」で確かめてから戻してください。</div>' + rows + '<div class="err" id="herr"></div></div>');
     $('back').onclick = function () { showPatient(); };
     Array.prototype.forEach.call(document.querySelectorAll('[data-i]'), function (b) {
       b.onclick = async function () {
@@ -859,7 +905,7 @@
   (async function () {
     setWho();
     if (!S.token) { showLogin(); return; }
-    $('main').innerHTML = '<div class="card"><div class="sub">読み込み中…</div></div>';
+    view('', '<div class="card"><div class="sub">読み込み中…</div></div>');
     if (await refreshList()) { showList(); flushDiag(); }
   })();
 })();
